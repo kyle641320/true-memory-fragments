@@ -4,9 +4,9 @@
 
 Agent A 读过商品价格，单位是美元。Agent B 随后把价格单位改成美分。A 继续按原来的理解写结算代码，金额就可能放大 100 倍。两边没有改到同一个文件，Git 合并时也可能毫无冲突。
 
-TMF 的 OpenClaw 插件会核对 A 实际读过的源码。提交的改动如果依赖已变化的文件，插件可以先拦住写入，告诉 A 要重新看哪里。
+TMF 追踪 Agent 依赖的源码，检查这些源码后来有没有变。在上面的例子里，OpenClaw 插件能先拦住 A 的写入，指出需要重读的文件。Claude Code 钩子可在编辑前检查 Python 和 Java 文件，MCP 服务提供按需代码查询。
 
-**[本地演示](#本地演示) · [接入 OpenClaw](integrations/reflex/openclaw-plugin/README.md) · [完整评估](docs/validation/2026-12-18-reflex.md) · [English](README.md)**
+**[本地演示](#本地演示) · [OpenClaw](integrations/reflex/openclaw-plugin/README.md) · [Claude Code](integrations/reflex/README.md#claude-code) · [MCP](docs/early-preview.md) · [完整评估](docs/validation/2026-12-18-reflex.md) · [English](README.md)**
 
 ```text
 A  读取    price.ts 中的价格，单位为美元
@@ -17,11 +17,11 @@ A  拦截    重读后原样提交，写出的文件仍然一样
 A  放行    修改计算方式，写入 dollars = price / 100
 ```
 
-以上是脚本演示。TMF 能发现依赖发生变化，具体该怎么换算仍由 Agent 判断。
+以上是 OpenClaw 插件的脚本演示。TMF 能发现依赖发生变化，具体该怎么换算仍由 Agent 判断。
 
 ## 真实模型被拦住以后，最后改对了吗？
 
-60 组对照均使用 GPT-6.1-Sol。每组先确认模型自己写的旧代码在依赖变化后确实算错，再从同一份历史和代码分别继续。两边均未提示重读。最终要同时通过 6 项原有检查和 3 项新增检查。
+这 60 组对照只评估 OpenClaw 插件，均使用 GPT-6.1-Sol。每组先确认模型自己写的旧代码在依赖变化后确实算错，再从同一份历史和代码分别继续。两边均未提示重读。最终要同时通过 6 项原有检查和 3 项新增检查。
 
 | 场景 | 开启后首次拦住 | 开启后最终通过 | 关闭后最终通过 |
 | --- | ---: | ---: | ---: |

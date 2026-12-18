@@ -8,9 +8,9 @@
 
 Agent A reads a price in dollars. Agent B changes the price to cents. A can now write a perfectly valid checkout function that charges 100 times too much. The two edits never touch the same file.
 
-TMF remembers the source A actually read. When a proposed edit depends on a changed file, the OpenClaw plugin can pause the write and tell A what to reread.
+TMF tracks the code an agent relied on and checks whether it changed. In this example, the OpenClaw plugin can pause A’s write and show what to reread. Claude Code hooks check Python and Java files before edits. The MCP server answers code queries on demand.
 
-**[Run the demo](#demo) · [Set up OpenClaw](integrations/reflex/openclaw-plugin/README.md) · [See all 60 pairs](docs/validation/2026-12-18-reflex.md) · [中文](README.zh-CN.md)**
+**[Run the demo](#demo) · [OpenClaw](integrations/reflex/openclaw-plugin/README.md) · [Claude Code](integrations/reflex/README.md#claude-code) · [MCP](docs/early-preview.md) · [60 paired tasks](docs/validation/2026-12-18-reflex.md) · [中文](README.zh-CN.md)**
 
 ```text
 A  READ         price.ts exports dollars
@@ -21,16 +21,16 @@ A  BLOCKED      same draft after reread (stale_retry)
 A  ALLOWED      revised cart.ts writes dollars = price / 100
 ```
 
-That trace comes from the [scripted demo](integrations/reflex/openclaw-plugin/demo.cjs). The plugin checks source changes and retries. The agent still has to work out the conversion.
+That trace comes from the [scripted OpenClaw demo](integrations/reflex/openclaw-plugin/demo.cjs). The plugin checks source changes and retries. The agent still has to work out the conversion.
 
 <a id="validated-so-far"></a>
-## What happened with real agents?
+## What happened with real agents using the OpenClaw plugin?
 
 In **10 controlled TypeScript tasks** a second agent changed a dependency the caller had used. With TMF, all **10/10** callers hit a write block and eventually passed all nine checks. Without TMF, **0/10** passed all nine.
 
 Across **all six categories**, TMF blocked the first stale write in **40/60** pairs. **36/60** passed with TMF and **0/60** without it. TMF missed every implicit Python case and nine of ten configuration cases.
 
-These tasks were selected because the caller's original code already failed after the change. The study used GPT-6.1-Sol with the plugin in a controlled runner. It does not estimate everyday success rates, false alarms, or performance on a live gateway. [Results, inclusion rules and failures →](docs/validation/2026-12-18-reflex.md)
+These tasks were selected because the caller's original code already failed after the change. The study used GPT-6.1-Sol with the OpenClaw plugin in a controlled runner. It did not test the Claude Code hooks or MCP server. It does not estimate everyday success rates, false alarms, or performance on a live gateway. [Results, inclusion rules and failures →](docs/validation/2026-12-18-reflex.md)
 
 ## Demo
 
