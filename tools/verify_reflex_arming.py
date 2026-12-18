@@ -176,6 +176,15 @@ def main() -> int:
             for tool_name in ("Read", "Edit", "Write"):
                 event = json.dumps({"tool_name": tool_name, "cwd": str(repo),
                                     "tool_input": {"file_path": str(java_target)}})
+                if tool_name == "Read":
+                    # Let the agent see the changed method. Reading by itself
+                    # must neither mark the old binding fresh nor permit a write.
+                    visible = json.loads(run(python_args + [str(hook)], stdin=event).stdout)
+                    assert visible["decision"] == "allow", visible
+                    assert visible["reason_code"] == "source_read", visible
+                    assert json.loads(run(python_args + ["-c", probe]).stdout) == {
+                        "Service.value": False, "Service.control": True}
+                    continue
                 blocked = run(python_args + [str(hook)], code=2, stdin=event)
                 report = json.loads(blocked.stderr)
                 assert report["decision"] == "block", report
@@ -216,7 +225,8 @@ def main():
             hook.write_text(current_script, encoding="utf-8")
             doctor(True)
             checks.extend(["java_production_claims_fresh", "java_read_edit_write_fresh_allow",
-                           "java_mutation_and_unchanged_control", "java_read_edit_write_stale_block",
+                           "java_mutation_and_unchanged_control", "java_stale_read_allowed",
+                           "java_stale_edit_write_block",
                            "java_local_rewarm_restores_coverage", "legacy_java_blind_hook_not_armed"])
         settings["disableAllHooks"] = True
         settings_path.write_text(json.dumps(settings), encoding="utf-8")

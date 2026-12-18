@@ -13,11 +13,11 @@ const stable=v=>Array.isArray(v)?`[${v.map(stable).join(',')}]`:v&&typeof v==='o
 const fp=(tool,params,rel)=>crypto.createHash('sha256').update(stable({tool_name:tool,path:rel,input:params})).digest('hex');
 function fixture(options={}){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'tmf-oc-')),repo=path.join(root,'repo'),state=path.join(root,'external','.tmf');
-  fs.mkdirSync(repo);fs.mkdirSync(state,{recursive:true});fs.writeFileSync(path.join(repo,'dep.py'),'def quote(item, qty, currency):\n    return item\n');fs.writeFileSync(path.join(repo,'app.py'),'from dep import quote\n');fs.writeFileSync(path.join(repo,'other.py'),'x=1\n');
+  fs.mkdirSync(repo);fs.mkdirSync(state,{recursive:true});fs.writeFileSync(path.join(repo,'dep.py'),'def quote(item, qty, currency):\n    return item\n');fs.writeFileSync(path.join(repo,'app.py'),'from dep import quote\nx\n');fs.writeFileSync(path.join(repo,'other.py'),'x=1\n');
   const py=path.join(root,'fake-hook.py');
   fs.writeFileSync(py,`#!/usr/bin/env python3
 import hashlib,json,os,sys
-p=json.loads(sys.stdin.read()); params=p.get('tool_input') or {}; tool=p.get('tool_name','').lower(); repo=${JSON.stringify(repo)}; state=${JSON.stringify(state)}
+p=json.loads(sys.stdin.read() or '{}'); params=p.get('tool_input') or {}; tool=p.get('tool_name','').lower(); repo=${JSON.stringify(repo)}; state=${JSON.stringify(state)}
 def stable(v):
  return json.dumps(v,sort_keys=True,separators=(',',':'),ensure_ascii=False)
 def blob(rel):
@@ -27,6 +27,9 @@ def blob(rel):
 def fingerprint(t,x,rel): return hashlib.sha256(stable({'tool_name':t,'path':rel,'input':x}).encode()).hexdigest()
 warm_path=os.path.join(state,'warm')
 warm=os.path.exists(warm_path) and open(warm_path).read().strip()==str(blob('dep.py'))
+if sys.argv[1].endswith('local_warm.py'):
+ assert sys.argv[2:4]==[repo,'dep.py'] and sys.argv[sys.argv.index('--expected-blob')+1]==blob('dep.py')
+ print(json.dumps({'all_fresh_now':warm,'blob':blob('dep.py')}));sys.exit(0)
 text=stable(params)
 stale=('quote(' in text and 'USD' not in text) or (tool in ('edit','write') and os.path.abspath(str(params.get('path') or params.get('file_path') or ''))==os.path.join(repo,'dep.py'))
 if stale and not warm:
@@ -46,7 +49,7 @@ const stale=f=>({toolName:'edit',toolCallId:'block',params:{path:path.join(f.rep
 const corrected=f=>({toolName:'edit',toolCallId:'fix',params:{path:path.join(f.repo,'app.py'),edits:[{oldText:'x',newText:"quote('pen', 2, 'USD')"}]}});
 const readEvent=(f,id='read',params={})=>({toolName:'read',toolCallId:id,params:{path:path.join(f.repo,'dep.py'),...params}});
 const reason=(x,code)=>assert.match(x.blockReason,new RegExp(`\\[${code}\\]`));
-async function establish(f,h,session='s'){const out=await h.before_tool_call(stale(f),ctx(session,'block'));reason(out,'need_warm');return out}
+async function establish(f,h,session='s'){const out=await h.before_tool_call(stale(f),ctx(session,'block'));reason(out,'need_read');return out}
 async function warm(f){const b=fs.readFileSync(path.join(f.repo,'dep.py'));const blob=crypto.createHash('sha1').update(`blob ${b.length}\0`).update(b).digest('hex');fs.writeFileSync(path.join(f.state,'warm'),blob)}
 async function successfulRead(f,h,session='s',id='read',params={}){const ev=readEvent(f,id,params);const c=ctx(session,id);assert.equal(await h.before_tool_call(ev,c),undefined);await h.after_tool_call({...ev,result:{content:[{type:'text',text:fs.readFileSync(ev.params.path,'utf8')}]}},c)}
 
@@ -117,7 +120,7 @@ if(process.env.TMF_R1_R2_SDK)for(const tool of ['edit','write'])test(`installed 
   // Replace pending with same collision's write variant before warming again.
   fs.unlinkSync(path.join(f.state,'warm'));
   const blocked={toolName:'write',toolCallId:'write-block',params:{path:path.join(f.repo,'app.py'),content:"quote('pen', 2)"}};
-  reason(await h.before_tool_call(blocked,ctx(s,'write-block')),'need_warm');await warm(f);
+  reason(await h.before_tool_call(blocked,ctx(s,'write-block')),'need_read');await warm(f);
  }
  await successfulRead(f,h,s);
  const ev=tool==='edit'?{...corrected(f),params:{path:path.join(f.repo,'app.py'),edits:[{oldText:'from dep import quote',newText:'from dep import quote # USD'}]}}:{toolName:'write',toolCallId:'fix',params:{path:path.join(f.repo,'app.py'),content:'# USD 中文😀\n'}};
@@ -131,7 +134,7 @@ if(process.env.TMF_R1_R2_SDK)for(const tool of ['edit','write'])test(`installed 
 
 test('R2 explicit key cannot clean pending created in sessionId fallback domain',async()=>{
  const f=fixture();try{const h=registered(f),s=f.root,c={sessionId:s,runId:'r',toolCallId:'block'};
- reason(await h.before_tool_call(stale(f),c),'need_warm');await warm(f);
+ reason(await h.before_tool_call(stale(f),c),'need_read');await warm(f);
  const ev=readEvent(f);await h.before_tool_call(ev,{...c,toolCallId:'read'});
  await h.session_end({sessionKey:s},{});assert.deepEqual(m.debugState(),{pending:1,reads:1,mutations:0});
  }finally{f.cleanup()}

@@ -427,6 +427,22 @@ def check_file_freshness(*args):
                 self.target.write_text(source)
                 self.assert_not_armed("unrecognized_script")
 
+    def test_per_target_dispatch_requires_both_links_to_file_gate(self):
+        self.write_settings()
+        body = LEGACY_FUNCTION_ONLY_HOOK.split("def main():")[0]
+        for entry, dispatch in (
+            ("check_hook()", "check_file_freshness('.', 'service.py', '.tmf')"),
+            ("None", "check_file_freshness('.', 'service.py', '.tmf')"),
+            ("check_hook()", "None"),
+        ):
+            with self.subTest(entry=entry, dispatch=dispatch):
+                self.target.write_text(body + f"def main(): return {entry}\n"
+                                      + f"def check_hook(): return {dispatch}\n")
+                if entry == "None" or dispatch == "None":
+                    self.assert_not_armed("unrecognized_script")
+                else:
+                    self.assertTrue(self.result()["armed"])
+
     def test_current_java_hook_declares_coverage_without_claiming_runtime_proof(self):
         self.add_java_source()
         self.write_settings()

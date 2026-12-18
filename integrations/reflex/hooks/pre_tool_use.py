@@ -199,7 +199,7 @@ def extract_new_written_text(tool_name: str, tool_input: dict) -> str:
     return ""
 
 
-def extract_called_symbols_from_new_text(text: str) -> set[str]:
+def extract_called_symbols_from_new_text(text: str, rows=None) -> set[str]:
     """
     Extract called symbol names from newly written Python-ish text.
 
@@ -226,6 +226,8 @@ def extract_called_symbols_from_new_text(text: str) -> set[str]:
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
+        if rows is not None and rows.isdisjoint(range(node.lineno, node.end_lineno + 1)):
+            continue
         if isinstance(node.func, ast.Name):
             symbols.add(node.func.id)
         elif isinstance(node.func, ast.Attribute):
@@ -233,37 +235,61 @@ def extract_called_symbols_from_new_text(text: str) -> set[str]:
     return symbols
 
 
-def resolve_unique_function_claim(repo_root: str, symbol: str, state_root: Path):
-    """Resolve a call symbol to exactly one function claim, or None if ambiguous/unknown."""
+def _function_claims(repo_root, symbols, state_root):
+    """Index matching functions once per proposal, retaining their real owners."""
     _ensure_tmf_importable()
-
     from tmf.store import Store
 
+    groups = {name: {} for name in symbols}
+    if not groups:
+        return groups
     store = Store(canonical_state_root(repo_root, state_root).parent)
-    matches = []
     for claim in store.iter_claims():
         if claim.scope != "function":
             continue
-        qualname = claim.body.get("qualname") if isinstance(claim.body, dict) else None
-        if not qualname and claim.bindings:
-            qualname = claim.bindings[0].qualname
-        if not isinstance(qualname, str):
+        name = claim.body.get("qualname") if isinstance(claim.body, dict) else None
+        if not name and claim.bindings:
+            name = claim.bindings[0].qualname
+        if isinstance(name, str):
+            short = name.rsplit(".", 1)[-1]
+            if short in groups:
+                groups[short][claim.id] = (claim, name)
+    return groups
+
+
+def resolve_unique_function_claim(repo_root: str, symbol: str, state_root: Path):
+    group = _function_claims(repo_root, {symbol}, state_root)[symbol]
+    return next(iter(group.values()))[0] if len(group) == 1 else None
+
+
+def _called_claims(repo_root, state_root, rel_path, new_text, projected):
+    from python_receivers import changed_rows, method_origins
+    rows = None
+    if isinstance(projected, str):
+        rows = changed_rows(repo_root, rel_path, projected)
+        symbols = extract_called_symbols_from_new_text(projected, rows)
+    else:
+        symbols = extract_called_symbols_from_new_text(new_text)
+    groups = _function_claims(repo_root, symbols, state_root)
+    ambiguous = {s for s in symbols if len(groups[s]) > 1}
+    origins = {}
+    if ambiguous:
+        origins = method_origins(repo_root, rel_path, projected or new_text, ambiguous, rows)
+    for symbol in sorted(symbols):
+        group = groups[symbol]
+        if len(group) == 1:
+            yield symbol, next(iter(group.values()))[0]
             continue
-        if qualname == symbol or qualname.endswith(f".{symbol}"):
-            matches.append(claim)
-
-    unique: dict[str, object] = {claim.id: claim for claim in matches}
-    if len(unique) != 1:
-        return None
-    return next(iter(unique.values()))
+        for origin in sorted(origins.get(symbol, ())):
+            matches = [c for c, name in group.values() if c.bindings and
+                       (c.bindings[0].path, name) == origin]
+            if len(matches) == 1:
+                yield symbol, matches[0]
 
 
-def check_called_symbol_freshness(repo_root: str, new_text: str, state_root: Path) -> dict:
-    """
-    Check freshness of uniquely resolvable function symbols called in new_text.
-
-    Unknown or ambiguous symbols are intentionally skipped to avoid false blocks.
-    """
+def check_called_symbol_freshness(repo_root: str, new_text: str, state_root: Path,
+                                  rel_path: str = "", projected: str | None = None) -> dict:
+    """Check unique functions and unambiguous, statically located methods."""
     _ensure_tmf_importable()
 
     from tmf.git import GitRepo
@@ -272,10 +298,7 @@ def check_called_symbol_freshness(repo_root: str, new_text: str, state_root: Pat
     repo = GitRepo(repo_root)
     stale_calls: list[dict] = []
 
-    for symbol in sorted(extract_called_symbols_from_new_text(new_text)):
-        claim = resolve_unique_function_claim(repo_root, symbol, state_root)
-        if claim is None:
-            continue
+    for symbol, claim in _called_claims(repo_root, state_root, rel_path, new_text, projected):
         freshness = check_freshness(repo, claim)
         if freshness.fresh:
             continue
@@ -318,9 +341,30 @@ def collision_payload(repo_root: str, state_root: Path, rel_path: str, tool_name
     repo = str(Path(repo_root).resolve())
     state = str(state_root.resolve())
     paths: list[dict] = []
+    python_spans = {}
     for item in stale_items:
         stale_path = str(item.get("path") or rel_path)
         current = source_blob(repo, stale_path)
+        if stale_path.endswith(".py"):
+            # A function may have moved. Never accept the old line range as evidence.
+            key = (stale_path, current)
+            if key not in python_spans:
+                spans = {}
+                try:
+                    from tmf.git import GitRepo
+                    from tmf.derive import derive_claims_for_path
+                    claims = derive_claims_for_path(GitRepo(repo), stale_path)
+                    for claim in select_file_claims(claims, stale_path):
+                        binding = claim.bindings[0]
+                        spans.setdefault(binding.qualname, []).append((binding.line_start, binding.line_end))
+                    if source_blob(repo, stale_path) != current:
+                        spans = {}
+                except Exception:
+                    spans = {}  # No provable anchor: require the whole current file.
+                python_spans[key] = spans
+            matches = python_spans[key].get(item.get("qualname"), [])
+            start, end = matches[0] if len(matches) == 1 else (None, None)
+            item = dict(item, line_start=start, line_end=end)
         paths.append({
             "path": stale_path,
             "symbol": item.get("symbol"),
@@ -332,6 +376,7 @@ def collision_payload(repo_root: str, state_root: Path, rel_path: str, tool_name
             },
             "stored_blob": item.get("stored_blob"),
             "current_source_blob": current,
+            **({"implicit": item["implicit"]} if item.get("implicit") else {}),
             "detail": item.get("detail") or "; ".join(item.get("details") or []),
         })
     paths = sorted(paths, key=lambda x: (x["path"], str(x.get("qualname"))))
@@ -357,6 +402,8 @@ def collision_payload(repo_root: str, state_root: Path, rel_path: str, tool_name
         "blocked_tool": tool_name,
         "blocked_target_path": rel_path,
         "stale_paths": paths,
+        **({"java_uses": sorted({tuple(use) for item in stale_items for use in item.get('java_uses', [])})}
+           if any(item.get('java_uses') for item in stale_items) else {}),
         "recovery_commands": commands,
         "recovery_command": commands[0] if len(commands) == 1 else None,
     }
@@ -393,6 +440,29 @@ def main() -> None:
     except (json.JSONDecodeError, EOFError, IOError):
         sys.exit(EXIT_ALLOW)
 
+    if str(hook_input.get("tool_name", "")).lower() == "apply_patch":
+        import contextlib, io, re
+        params = hook_input.get("tool_input", {})
+        body = params.get("input") or params.get("patch") or params.get("value")
+        if isinstance(body, str):
+            paths = list(dict.fromkeys(re.findall(r"^\*\*\* (?:Update File|Add File|Delete File|Move to): ([^\r\n]+)", body, re.M)))
+            # The native plugin invokes the hook per target, direct callers once per patch.
+            if paths and params.get("file_path") not in paths:
+                last = ""
+                for target in paths:
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        try:
+                            check_hook({**hook_input, "tool_input": {**params, "file_path": target}})
+                        except SystemExit as exc:
+                            if exc.code: raise
+                    last = out.getvalue()
+                sys.stdout.write(last)
+                return
+    check_hook(hook_input)
+
+
+def check_hook(hook_input: dict) -> None:
     tool_name = str(hook_input.get("tool_name", "")).lower()
     tool_input = hook_input.get("tool_input", {})
     cwd = hook_input.get("cwd", os.getcwd())
@@ -458,13 +528,21 @@ def main() -> None:
         )
         sys.exit(EXIT_ALLOW)
 
+    if suffix == '.java' and tool_name in {'edit', 'write', 'apply_patch'}:
+        from java_observation import check as check_java_dependencies
+        items = check_java_dependencies(Path(repo_root), state_root, rel_path, tool_name, tool_input, cwd=cwd)
+        if items:
+            emit_block(collision_payload(repo_root, state_root, rel_path, tool_name, tool_input, items,
+                                         'stale_java_dependency'), 'A previously observed Java dependency changed.')
+
     if not result["stale_functions"]:
         # Even a new/uncovered Python file can introduce a stale callee.
         # This parser is Python-specific: Java new-call analysis is not claimed.
         if suffix == ".py" and tool_name in {"edit", "write", "apply_patch"}:
             new_text = extract_new_written_text(tool_name, tool_input)
             try:
-                call_result = check_called_symbol_freshness(repo_root, new_text, state_root)
+                call_result = check_called_symbol_freshness(
+                    repo_root, new_text, state_root, rel_path, hook_input.get("projected_source"))
             except Exception as exc:
                 sys.stderr.write(
                     json.dumps(
@@ -475,6 +553,13 @@ def main() -> None:
                 )
                 sys.exit(EXIT_ALLOW)
 
+            if hook_input.get("python_observations"):
+                from implicit_dependencies import stale
+                source = new_text if tool_name == "write" else hook_input.get("projected_source")
+                extra = stale(repo_root, rel_path, source, hook_input["python_observations"])
+                if extra:
+                    call_result["fresh"] = False
+                    call_result["stale_calls"].extend(extra)
             if not call_result["fresh"]:
                 script_dir = Path(__file__).resolve().parent.parent
                 warm_script = script_dir / "scripts" / "local_warm.py"
@@ -506,6 +591,12 @@ def main() -> None:
 
         emit_allow(repo_root, state_root, rel_path, result["reason_code"],
                    result["warning"], result["checked_claims"])
+
+    if suffix == ".java" and tool_name == "read":
+        # A stale declaration is precisely what the caller needs to see.
+        emit_allow(repo_root, state_root, rel_path, "source_read",
+                   "Current Java source is readable; active edit recovery verifies the returned lines.",
+                   result["checked_claims"])
 
     # 8. 有 stale 源码节点 — 硬阻断
     stale_list = "\n".join(f"  • {fn}" for fn in result["stale_functions"])

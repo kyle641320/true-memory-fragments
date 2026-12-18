@@ -1,5 +1,19 @@
 # Changelog
 
+## OpenClaw Reflex preview · 2026-12-18
+
+[Run the two-agent example](README.md#demo) · [Installation](integrations/reflex/openclaw-plugin/README.md) · [What passed and what failed](docs/validation/2026-12-18-reflex.md)
+
+- Check covered writes against source observed by the same agent, including local TypeScript and JavaScript imports, Python method owners and selected Java dependencies.
+- Inspect projected file contents across write, edit and patch. Let the agent read changed Java source. Reject an unchanged blocked draft after reread.
+- Recognize the new per-target hook in the CLI installation diagnostic. Exercise stale reads and blocked mutations separately.
+- Local checks passed for all 102 plugin tests and 55 reflex integration tests. These are regression checks. The live controlled evaluation found 10/10 collaboration pairs and 36/60 overall passed with TMF, compared with 0/10 and 0/60 without it.
+- This source preview leaves the PyPI and MCP rc6 versions unchanged. Check the [plugin limits](integrations/reflex/openclaw-plugin/README.md#coverage-and-limits) before use.
+
+## Earlier releases
+
+See the [GitHub release history](https://github.com/kyle641320/true-memory-fragments/releases) for publication status. The development notes below preserve the status at the time of writing.
+
 ## 0.1.0rc4 — UNRELEASED
 
 - Reduce unrelated stale-slice reads.

@@ -532,7 +532,7 @@ class JavaReflexHealthTests(unittest.TestCase):
         "}\n"
     )
 
-    def test_java_production_method_claim_blocks_read_edit_and_write(self):
+    def test_java_stale_method_remains_readable_and_blocks_mutations(self):
         from tmf.freshness import check_freshness
         from tmf.git import GitRepo
         from tmf.store import Store
@@ -555,7 +555,10 @@ class JavaReflexHealthTests(unittest.TestCase):
             self.assertFalse(freshness.fresh)
             self.assertEqual(freshness.stale_bindings,
                              ["Service.java:Service.changed: java_hash mismatch"])
-            for tool in ("Read", "Edit", "Write"):
+            visible = run_hook(repo, "Service.java", tool_name="Read")
+            self.assertEqual(visible.returncode, 0, visible.stderr)
+            self.assertEqual(json.loads(visible.stdout)["reason_code"], "source_read")
+            for tool in ("Edit", "Write"):
                 with self.subTest(tool=tool):
                     proc = run_hook(repo, "Service.java", tool_name=tool)
                     self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
@@ -568,6 +571,26 @@ class JavaReflexHealthTests(unittest.TestCase):
                     for item in receipt["stale_paths"]:
                         self.assertEqual(item["path"], "Service.java")
                         self.assertTrue(item["anchor"]["reliable"])
+
+    def test_partial_refresh_keeps_an_unread_method_stale(self):
+        from tmf.git import GitRepo
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td), {"Service.java": self.SOURCE})
+            warm_repo(repo)
+            current = self.SOURCE.replace("return count;", "return count + 1;").replace("return 7;", "return 8;")
+            (repo / "Service.java").write_text(current)
+            blob = GitRepo(repo).blob_sha("Service.java")
+            proc = subprocess.run([sys.executable, str(WARM_SCRIPT), str(repo), "Service.java",
+                                   "--state-root", str(repo / ".tmf"), "--expected-blob", blob,
+                                   "--java-declarations", json.dumps([["Service.changed", 4, 4]])],
+                                  capture_output=True, text=True, env=dict(os.environ, TMF_WORKTREE=str(TMF_WORKTREE)))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(json.loads(proc.stdout)["checked_claims"], 1)
+            check = run_hook(repo, "Service.java", tool_name="Write")
+            self.assertEqual(check.returncode, 2, check.stdout)
+            stale = {x["qualname"] for x in json.loads(check.stderr)["stale_paths"]}
+            self.assertNotIn("Service.changed", stale)
+            self.assertIn("Service.stable", stale)
 
     def test_java_constructor_field_and_type_changes_block(self):
         cases = [

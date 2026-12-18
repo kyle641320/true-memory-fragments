@@ -1,0 +1,36 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const {createJiti} = require('jiti');
+const product = createJiti(__filename, {fsCache:false})(path.resolve(__dirname,'../index.ts'));
+
+test('multi-file receipt identities, actual Java postimages, and rejected read receipts', async t => {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'tmf-java-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const previous=process.env.TMF_JAVA_CLASSPATH;
+  process.env.TMF_JAVA_CLASSPATH='lib.jar';
+  t.after(()=>{if(previous===undefined)delete process.env.TMF_JAVA_CLASSPATH;else process.env.TMF_JAVA_CLASSPATH=previous;});
+  const repo=path.join(root,'repo'),state=path.join(root,'.tmf'),log=path.join(root,'calls');
+  fs.mkdirSync(repo);fs.mkdirSync(state);
+  const python=path.join(root,'hook');
+  fs.writeFileSync(python,'#!/usr/bin/env python3\nimport json,sys\nx=json.load(sys.stdin)\nwith open('+JSON.stringify(log)+',"a") as out: out.write(json.dumps(x)+"\\n")\nprint(json.dumps({"decision":"allow"}))\n',{mode:0o700});
+  const config={repos:[{repoRoot:repo,stateRoot:state}],python},ctx={sessionKey:'s-'+root,runId:'r'};
+  const names=['A.java','B.java'];
+  for(const name of names)fs.writeFileSync(path.join(repo,name),'old\n');
+  const body=['*** Begin Patch',...names.flatMap(n=>['*** Update File: '+n,'@@','-old','+new']),'*** End Patch'].join('\n');
+  const event={toolName:'apply_patch',params:{value:body},toolCallId:'pair'},receipt={content:[{type:'text',text:'Successfully updated A.java, B.java'}]};
+  assert.equal(product.runPreToolUse(event,repo,config,{...ctx,toolCallId:'pair'}),undefined);
+  const rows=()=>fs.readFileSync(log,'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(rows().map(x=>x.tool_input.file_path),names);
+  const {projectedContent}=await import('../postimage.mjs');
+  for(const n of names)assert.equal(projectedContent('apply_patch',event.params,repo,repo,path.join(repo,n)),'new\n');
+  for(const n of names)fs.writeFileSync(path.join(repo,n),'new\n');
+  product.runAfterToolCall({...event,result:receipt},repo,config,{...ctx,toolCallId:'pair'});
+  assert.deepEqual(rows().filter(x=>x.action==='write').map(x=>x.path),names);
+  const read={toolName:'read',params:{path:'A.java'},toolCallId:'bad-read'};
+  product.runPreToolUse(read,repo,config,{...ctx,toolCallId:'bad-read'});
+  product.runAfterToolCall({...read,result:{ok:false,content:[{type:'text',text:'new\n'}]}},repo,config,{...ctx,toolCallId:'bad-read'});
+  assert.equal(rows().filter(x=>x.action==='read').length,0);
+});

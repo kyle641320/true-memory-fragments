@@ -320,8 +320,15 @@ def _inspect_target(handler: dict, repo: Path) -> tuple[str | None, dict]:
                             for node in ast.walk(tree))
     functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
     if (not imports_freshness or not {"main", "check_file_freshness"}.issubset(functions)
-            or not _calls(functions["main"], "check_file_freshness")
             or not _calls(functions["check_file_freshness"], "check_freshness")):
+        return "unrecognized_script", {}
+    # The multi-target patch adapter dispatches each target through check_hook.
+    # Accept only the two shipped entry paths, never an uncalled helper.
+    entry = functions["main"]
+    dispatch = functions.get("check_hook")
+    if not (_calls(entry, "check_file_freshness") or
+            (dispatch is not None and _calls(entry, "check_hook")
+             and _calls(dispatch, "check_file_freshness"))):
         return "unrecognized_script", {}
     for key in ("async", "asyncRewake"):
         if handler.get(key, False) is not False:
