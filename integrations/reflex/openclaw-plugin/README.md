@@ -16,7 +16,21 @@ node demo.cjs
 
 [The demo](demo.cjs) creates a temporary Git repository. Two scripted sessions call the real before and after callbacks. Look for `need_read`, `stale_retry` and then `ALLOWED`. Both refusals must leave the target absent. The demo needs no API credentials, model or gateway. It does not change your OpenClaw configuration.
 
-To check the plugin itself, run `npm run typecheck` and `node --test --test-concurrency=1 tests/*.test.cjs` from this directory. These tests use local fixtures. They do not prove that your host dispatches the hooks.
+## Run the full plugin tests
+
+The demo above works without Java. The full test suite also exercises a Java project, so it needs a JDK (tested with 17) and TMF's Python Java parser extra. From the same plugin directory after `npm ci`, use a virtual environment. On macOS or Linux, run
+
+```sh
+cd ../../..
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install -e ".[java]"
+cd integrations/reflex/openclaw-plugin
+npm run typecheck
+node --test --test-concurrency=1 tests/*.test.cjs
+```
+
+If you set `PYTHON` explicitly, point it at that environment's interpreter. A missing `tree_sitter` module means the interpreter running the test cannot import the Java parser. These tests use local fixtures. Verify host delivery separately.
 
 ## Link a checkout
 
@@ -40,10 +54,16 @@ To check the plugin itself, run `npm run typecheck` and `node --test --test-conc
 }
 ```
 
-4. Apply the profile's normal reload or restart procedure. Check `openclaw plugins inspect tmf-reflex` and your plugin allowlist. Verify that the gateway dispatches both `before_tool_call` and `after_tool_call` for the same invocation. A listed plugin alone cannot prove interception. See the [OpenClaw plugin commands](https://docs.openclaw.ai/cli/plugins) and [configuration schema](openclaw.plugin.json).
+4. Apply the profile's normal reload or restart procedure. Check your plugin allowlist. Run `openclaw plugins inspect tmf-reflex --runtime --json` and look for `before_tool_call` and `after_tool_call` under `typedHooks` on hosts that support runtime inspection. Verify that the gateway dispatches both `before_tool_call` and `after_tool_call` for the same invocation. A listed plugin alone cannot prove interception. See the [OpenClaw plugin commands](https://docs.openclaw.ai/cli/plugins) and [configuration schema](openclaw.plugin.json).
 5. Test in a disposable project. Have A read a local TypeScript module, then let B change an export in that checkout. Have A write a different file importing it. Verify the attempted write is refused before it reaches disk. A read by B should not satisfy A's reread requirement. If the write proceeds, check the matched paths, session IDs, read results and hook delivery before relying on the integration.
 
 The default state directory is `<repoRoot>/.tmf`. To store state elsewhere, specify an absolute `stateRoot` ending in `.tmf` under the repo entry. Keep state private and out of Git.
+
+## What the plugin can see
+
+The plugin examines tool arguments, returned text and local files. A TypeScript or JavaScript read must cover the whole file, possibly in verified pages at the same version, to record its fingerprint. This check uses a session and file digest. Even a change to a comment can change the fingerprint.
+
+If the host permits `before_prompt_build` and provides `currentUserMessage`, the plugin also keeps the latest message in memory for that session. It can pass the text to a local Python helper for Java framework checks when `TMF_JAVA_CLASSPATH` is set. Some Java dependencies may go unrecognized without that context. The scripted TypeScript demo needs no conversation access. Review the [host's hook permissions](https://docs.openclaw.ai/plugins/hooks) before making any changes to them.
 
 ## What to do after a block
 

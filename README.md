@@ -79,6 +79,10 @@ Paced recording of deterministic output from `de0236a57939`. The demo ends at th
 
 </details>
 
+## Tried it on your project?
+
+[Share a short example in Discussions](https://github.com/kyle641320/true-memory-fragments/discussions). What did the first agent read, what changed, and did the final edit pass your tests? Missed changes and unnecessary blocks are especially useful. Please keep private code, transcripts and credentials out of public posts.
+
 ## Further reading
 
 - [Evidence by experiment](docs/AGENT_RUNTIME_VALUE_STATUS.md) · [Earlier Guava case study](docs/case-studies/guava-m10-stale-gating.md)

@@ -57,4 +57,8 @@ node demo.cjs
 - Agent 必须能在当前工作区看到依赖变化。另一个分支尚未同步的改动、未观察到的输入、动态调用和绕过钩子的写入都可能漏掉。
 - 单个插件实例最多保留 4,096 个调用标识。长时间运行前请先了解[容量限制](integrations/reflex/openclaw-plugin/README.md#coverage-and-limits)。放行后仍要运行项目测试。
 
+## 在自己的项目里试过？
+
+欢迎在[讨论区](https://github.com/kyle641320/true-memory-fragments/discussions)简述一次协作经历。第一个 Agent 读了什么？后来哪里变了？最终改动有没有通过测试？漏拦和误拦都值得反馈。请勿贴出私有源码、会话记录或凭据。
+
 [更新记录](CHANGELOG.md) · [MIT 许可](LICENSE)

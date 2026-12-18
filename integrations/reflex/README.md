@@ -83,6 +83,8 @@ includes member bodies, so the enclosing type may also be stale. Selected Java c
 
 ## Test
 
+Run the complete suite from the checkout root with a JDK, Node.js and the Python `[java]` extra in the active environment. See [plugin test prerequisites](openclaw-plugin/README.md#run-the-full-plugin-tests).
+
 ```sh
 python -m unittest discover -s integrations/reflex/tests -v
 python tools/verify_reflex_arming.py
