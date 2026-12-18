@@ -200,6 +200,8 @@ class Store:
         read of the path to re-derive.
         """
         current_ids = {claim.id for claim in current_claims}
+        java_extracted = any(c.body.get("extraction_tier") == "java-treesitter-syntactic"
+                             for c in current_claims)
         deleted: list[str] = []
         for claim in list(self.claims_for_path(relpath)):
             if claim.scope == "api" and claim.body.get("api_binding_model") == "dual-v2":
@@ -213,8 +215,17 @@ class Store:
             # their own derivation/reconciliation flow, not by a local file pass.
             if claim.body.get("edge_kind") in {"calls", "reads", "writes", "inherits", "overrides", "uses_type", "reads_env", "reads_config_key", "injects", "publishes_to", "subscribes_to"}:
                 continue
-            if len(claim.bindings) != 1 or claim.bindings[0].path != relpath:
+            if not claim.bindings or any(binding.path != relpath for binding in claim.bindings):
                 continue
+            if len(claim.bindings) > 1:
+                # A Java declaration may also record resolution context in its own file.
+                # Only a successful Java extraction can retire these enriched nodes.
+                if not (claim.scope in {"class", "declaration"}
+                        and claim.body.get("language") == "java"
+                        and sum(b.role == "declaration" for b in claim.bindings) == 1
+                        and all(b.role in {"declaration", "java_resolution_context"} for b in claim.bindings)
+                        and java_extracted):
+                    continue
             if claim.id not in current_ids:
                 if self.delete_claim(claim.id):
                     deleted.append(claim.id)

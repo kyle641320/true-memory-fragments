@@ -17,6 +17,7 @@ TMF 局部重新认知（local re-warm）
 """
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
@@ -38,7 +39,8 @@ if str(_TMF_WORKTREE) not in sys.path:
     sys.path.insert(0, str(_TMF_WORKTREE))
 
 
-def local_warm(repo_root: str, rel_path: str, state_root: str | None = None) -> dict:
+def local_warm(repo_root: str, rel_path: str, state_root: str | None = None,
+               *, java_declarations=None, expected_blob: str | None = None) -> dict:
     """只 warm 指定文件的 claims，不触碰其他文件。"""
     from tmf.git import GitRepo
     from tmf.derive import derive_claims_for_path
@@ -52,11 +54,33 @@ def local_warm(repo_root: str, rel_path: str, state_root: str | None = None) -> 
 
     blob = repo.blob_sha(rel_path)
 
+    if expected_blob is not None and blob != expected_blob:
+        raise ValueError("Source version differs from the verified Read")
+
     # 推导当前文件的 claims
     claims = derive_claims_for_path(repo, rel_path)
     function_claims = [c for c in claims if c.scope == "function"]
-    checked_claims = select_file_claims(claims, rel_path)
     all_claim_types = sorted(set(c.scope for c in claims))
+
+    if java_declarations is not None:
+        requested = {tuple(item) for item in java_declarations}
+        if not expected_blob or not requested or not rel_path.endswith((".java", ".py")):
+            raise ValueError("Expected version-bound declarations")
+        selected = select_file_claims(claims, rel_path)
+        def key(claim):
+            binding = claim.bindings[0]
+            return (binding.qualname, binding.line_start, binding.line_end)
+        direct = [claim for claim in selected if key(claim) in requested]
+        if {key(claim) for claim in direct} != requested:
+            raise ValueError("Read declarations differ from the current source")
+        by_id = {claim.id: claim for claim in claims}
+        with store.write_lock():
+            if repo.blob_sha(rel_path) != blob or not all(check_freshness(repo, c).fresh for c in direct):
+                raise ValueError("Source declarations changed during the Read")
+            for claim in direct:
+                store.put_claim(by_id[claim.id])
+        return {"blob": blob, "file": rel_path, "checked_claims": len(direct),
+                "all_fresh_now": repo.blob_sha(rel_path) == blob, "scope": "verified_declarations"}
 
     # Reconcile through Store's guarded path/edge lifecycle. In particular,
     # never delete multi-file claims merely because one binding matches.
@@ -68,6 +92,7 @@ def local_warm(repo_root: str, rel_path: str, state_root: str | None = None) -> 
             store.put_claim(claim)
 
     # 验证：重新检查 freshness
+    checked_claims = select_file_claims(store.claims_for_path(rel_path), rel_path)
     stale_check: list[dict] = []
     for claim in checked_claims:
         fresh_result = check_freshness(repo, claim)
@@ -115,11 +140,13 @@ if __name__ == "__main__":
     parser.add_argument("repo_root")
     parser.add_argument("rel_path")
     parser.add_argument("--state-root", default=None)
+    parser.add_argument("--declarations", "--java-declarations", dest="java_declarations", type=json.loads)
+    parser.add_argument("--expected-blob")
     args = parser.parse_args()
 
     try:
-        result = local_warm(args.repo_root, args.rel_path, args.state_root)
-        import json
+        result = local_warm(args.repo_root, args.rel_path, args.state_root,
+                            java_declarations=args.java_declarations, expected_blob=args.expected_blob)
         print(json.dumps(result, ensure_ascii=False, indent=2))
     except Exception as exc:
         import json
