@@ -1,6 +1,6 @@
 # TMF Reflex Integration
 
-This directory turns TMF freshness facts into an execution-time safety reflex for coding agents.
+**For multi-agent work, [start with the OpenClaw demo and setup](openclaw-plugin/README.md).** This page also covers the separate Python/Java file hook and optional Git calibration.
 
 ## Architecture
 
@@ -12,11 +12,11 @@ The integration deliberately does not duplicate the TMF engine, rank importance,
 
 ## Components
 
-- `hooks/pre_tool_use.py`: Claude-compatible PreToolUse stdin/exit-code adapter. `exit 2` hard-blocks stale `Read`, `Edit`, `Write`, or path-resolvable `apply_patch` actions.
+- `hooks/pre_tool_use.py`: Claude-compatible PreToolUse stdin/exit-code adapter. Exit code 2 blocks a covered stale action. A stale Java declaration can still be read. Its stale binding continues to block edits and writes until refreshed.
 - `hooks/session_start.py`: consumes invalidation manifests and injects a non-blocking suspect-cognition warning.
 - `scripts/local_warm.py`: re-derives one file only, restores its claims, and verifies freshness.
 - `scripts/git_calibrate.py` and `git-hooks/`: produce/refresh an invalidation manifest after Git transitions; hook failures never break Git.
-- `openclaw-plugin/`: native `before_tool_call` and `session_start` adapter, with a real hook-registration harness. It never edits gateway configuration.
+- `openclaw-plugin/`: pairs `before_tool_call` with `after_tool_call` to verify reads in the correct session. It also registers session and prompt hooks.
 - `examples/`: Claude and Codex configurations. Codex coverage is inherently weaker when an action has no explicit path.
 
 ## Install
@@ -31,10 +31,10 @@ Copy and adapt `examples/claude-settings.example.json`. Its command assumes the 
 hook is registered.** Installing the engine, warming an index, and loading TMF
 usage rules alone leave it operating as opt-in memory.
 
-After installing rc5 (or updated source) and configuring the hook, run:
+Use the same Git checkout for the multi-target hook and its diagnostic. After configuring the hook, run the following from the checkout root.
 
 ```sh
-tmf doctor --repo /absolute/path/to/task-repo
+python3 -m tmf.cli doctor --repo /absolute/path/to/task-repo
 ```
 
 It reads user, project, and project-local Claude settings without modifying
@@ -56,24 +56,7 @@ Java smoke below. Static capability declarations are not behavioral proof.
 
 ### OpenClaw
 
-```sh
-cd integrations/reflex/openclaw-plugin
-npm install
-npm test
-npm run typecheck
-openclaw plugins install --link .
-```
-
-Configure one or more explicit repositories. Paths are deployment parameters, never product defaults:
-
-```json
-{"enabled":true,"mode":"block","repos":[{"repoRoot":"/path/to/repo","stateRoot":"/path/to/repo/.tmf"}]}
-```
-
-Installing/enabling/restarting a production gateway is intentionally outside this repository operation.
-
-For plugin-only guidance, including linked installation, verification and removal, see
-[`openclaw-plugin/README.md`](openclaw-plugin/README.md).
+Follow the [linked installation guide](openclaw-plugin/README.md) for a local demo, configuration, host verification, recovery and removal. The TypeScript and JavaScript checks use session-specific observations of local source. The Python/Java warm procedure below is separate.
 
 ### Optional Git calibration hooks
 
@@ -82,22 +65,21 @@ hooks directory (`git rev-parse --git-path hooks`). They use only checkout-relat
 paths and write the latest manifest under `.tmf/invalidation-manifests/` by default.
 Existing hooks must be merged rather than overwritten.
 
-## Recovery loop
+## File-claim recovery for Python and Java
 
 1. Warm a repository with `python -m tmf.cli warm --repo /path/to/repo`.
 2. Source drifts while old function claims remain.
 3. A dangerous code action is intercepted and blocked with the stale function name.
 4. Run:
    `python integrations/reflex/scripts/local_warm.py /path/to/repo relative/file.py`
-5. Retry. Freshness now matches and the action is allowed.
+5. Verify the refreshed binding, perform any requested reread and review the draft. OpenClaw can reject an unchanged draft even after a successful refresh.
 
 `exec`/shell is not intercepted by the Python reflex, so the recovery action cannot recursively block itself. Failures, unknown symbols, unsupported languages, missing state, and path-ambiguous patches degrade conservatively to allow rather than deadlock the agent.
 
 Missing state or zero eligible file claims now produces an explicit coverage
 warning, never a `fresh` result; zero-claim local re-warm cannot claim success.
 Java file checks cover direct type/method/constructor/field nodes. A type hash
-includes member bodies, so the enclosing type may also be stale. Java cross-file
-new-call discovery is not supported; that additional check is Python-only.
+includes member bodies, so the enclosing type may also be stale. Selected Java cross-file uses can be checked against observed declarations with an explicit classpath. See [plugin limits](openclaw-plugin/README.md#coverage-and-limits).
 
 ## Test
 
@@ -105,7 +87,7 @@ new-call discovery is not supported; that additional check is Python-only.
 python -m unittest discover -s integrations/reflex/tests -v
 python tools/verify_reflex_arming.py
 python tools/verify_reflex_arming.py --require-java
-cd integrations/reflex/openclaw-plugin && npm test && npm run typecheck
+cd integrations/reflex/openclaw-plugin && npm ci --ignore-scripts && npm test && npm run typecheck
 ```
 
 The Python suite includes the full old-cognition → signature drift → hard block → localized re-warm → retry allow collision and mutation-restoration checks.

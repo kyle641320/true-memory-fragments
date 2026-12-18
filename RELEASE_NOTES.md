@@ -1,5 +1,11 @@
 # True Memory Fragments release notes
 
+## OpenClaw Reflex preview · 2026-12-18
+
+Use the [Git checkout](README.md#demo) for the multi-agent write checks. [Release changes](CHANGELOG.md) · [Test results and scope](docs/validation/2026-12-18-reflex.md) · [Earlier Python rc6 package](docs/releases/0.1.0rc6.md)
+
+The historical handoff below records the rc3 preflight. For published tags see [GitHub Releases](https://github.com/kyle641320/true-memory-fragments/releases).
+
 ## 0.1.0rc3 — UNRELEASED
 
 Status: **UNRELEASED**. The bounded Java/Spring source-analysis handoff is

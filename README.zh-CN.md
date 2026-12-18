@@ -1,0 +1,60 @@
+# True Memory Fragments (TMF)
+
+**两个 Agent 改的是不同文件，代码也可能互相影响。TMF 在写入前检查 Agent 读过的依赖有没有变。**
+
+Agent A 读过商品价格，单位是美元。Agent B 随后把价格单位改成美分。A 继续按原来的理解写结算代码，金额就可能放大 100 倍。两边没有改到同一个文件，Git 合并时也可能毫无冲突。
+
+TMF 的 OpenClaw 插件会核对 A 实际读过的源码。提交的改动如果依赖已变化的文件，插件可以先拦住写入，告诉 A 要重新看哪里。
+
+**[本地演示](#本地演示) · [接入 OpenClaw](integrations/reflex/openclaw-plugin/README.md) · [完整评估](docs/validation/2026-12-18-reflex.md) · [English](README.md)**
+
+```text
+A  读取    price.ts 中的价格，单位为美元
+B  改动    price.ts 把单位改为美分
+A  拦截    cart.ts 依赖的 price.ts 已变，需要重读
+A  重读    收到新版 price.ts 的内容
+A  拦截    重读后原样提交，写出的文件仍然一样
+A  放行    修改计算方式，写入 dollars = price / 100
+```
+
+以上是脚本演示。TMF 能发现依赖发生变化，具体该怎么换算仍由 Agent 判断。
+
+## 真实模型被拦住以后，最后改对了吗？
+
+60 组对照均使用 GPT-6.1-Sol。每组先确认模型自己写的旧代码在依赖变化后确实算错，再从同一份历史和代码分别继续。两边均未提示重读。最终要同时通过 6 项原有检查和 3 项新增检查。
+
+| 场景 | 开启后首次拦住 | 开启后最终通过 | 关闭后最终通过 |
+| --- | ---: | ---: | ---: |
+| 另一名 Agent 修改上游依赖 | 10/10 | 10/10 | 0/10 |
+| 直接调用 | 10/10 | 10/10 | 0/10 |
+| 跨文件间接调用 | 9/10 | 7/10 | 0/10 |
+| Python 隐式行为 | 0/10 | 0/10 | 0/10 |
+| 配置、规则或资源变化 | 1/10 | 1/10 | 0/10 |
+| 两个真实发布版本间升级 | 10/10 | 8/10 | 0/10 |
+| **合计** | **40/60** | **36/60** | **0/60** |
+
+协作组的 10 例都使用 TypeScript。两名 Agent 在独立工作区内并行工作，后续两条分支使用同一份上游改动。测试衡量的是接手变化后能否纠正过期认知，没有验证并发写同一文件或线上网关调度。
+
+**拦住和改对是两件事。** 24 组失败里，有 20 组第一次就漏拦，另外 4 组在拦截后已经读到变化的源码，最终仍未通过。样本只包含已确认旧代码失效的任务，无法据此推算日常成功率或误拦率。[样本筛选、运行方式和具体案例](docs/validation/2026-12-18-reflex.md)
+
+## 本地演示
+
+准备 Git、Node.js 24、npm 和 Python 3.10 以上版本。在空目录执行
+
+```sh
+git clone https://github.com/kyle641320/true-memory-fragments.git
+cd true-memory-fragments/integrations/reflex/openclaw-plugin
+npm ci --ignore-scripts
+node demo.cjs
+```
+
+脚本在临时 Git 仓库中调用真实插件钩子。两次拦截都要确认目标文件尚未写入，最后一次还要核对落盘内容。依赖安装后可以离线运行，不需要模型、密钥或网关。
+
+## 接入和边界
+
+- [OpenClaw 接入指南](integrations/reflex/openclaw-plugin/README.md)列出了安装、仓库配置、验证和撤销步骤。当前插件随 Git 源码发布。单独安装 PyPI rc6 或接入 MCP 不会开启写入拦截。
+- [Claude Code 钩子](integrations/reflex/README.md)和 [MCP 查询](docs/early-preview.md)有各自的用途和覆盖范围。
+- Agent 必须能在当前工作区看到依赖变化。另一个分支尚未同步的改动、未观察到的输入、动态调用和绕过钩子的写入都可能漏掉。
+- 单个插件实例最多保留 4,096 个调用标识。长时间运行前请先了解[容量限制](integrations/reflex/openclaw-plugin/README.md#coverage-and-limits)。放行后仍要运行项目测试。
+
+[更新记录](CHANGELOG.md) · [MIT 许可](LICENSE)

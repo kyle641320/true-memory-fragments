@@ -1,5 +1,9 @@
 # TMF Changes
 
+## OpenClaw Reflex preview · 2026-12-18
+
+See the [change log](CHANGELOG.md) for the source preview and its regression counts. Keep the [60-pair evaluation](docs/validation/2026-12-18-reflex.md) separate from the historical source and retrieval checks below.
+
 ## Bound-source Java stale-slice relevance (2026-09-12)
 
 - Seed Java reading supplements from current bound declarations rather than entire files or historical ranges. Require explicit task-term or call-name matches; a shared owning class is not relevance evidence.

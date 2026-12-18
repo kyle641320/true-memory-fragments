@@ -16,6 +16,8 @@ zero methods. The rc6 source distribution includes the updated hook and
 selector, and the rc6 engine includes the updated doctor. Merely upgrading the engine wheel
 does not update an existing integration copy.
 
+**Using the Git preview?** Run `python3 -m tmf.cli doctor` from the same checkout as the hook. The rc6 wheel predates the per-target `check_hook` dispatcher and can report a false negative for the new script. For OpenClaw use the [plugin checks](../integrations/reflex/openclaw-plugin/README.md) instead.
+
 ## Post-install check
 
 After installing TMF and setting up the intended task repository, run:
@@ -137,7 +139,7 @@ not the source checkout. CI covers source and installed-package paths.
 
 With the Java parser available, the smoke also derives real Java method claims,
 asserts FRESH at T0, mutates one method, asserts STALE with an unchanged control,
-and verifies Read/Edit/Write block with the correct binding identities. It then
+and verifies that Read can return changed Java source without marking the stale method fresh. Edit and Write must still block with the correct binding identities. It then
 checks local re-warm restores coverage and a legacy Java-blind hook is rejected
 by doctor. Core-only installations report the Java behavioral checks as skipped;
 `--require-java` turns parser absence into failure. CI requires Java checks for

@@ -3,6 +3,8 @@
 TMF helps coding agents detect outdated source context and retain traceable
 code-chain understanding, so edits consider related callers and dependencies.
 
+For write interception during multi-agent work, use the [OpenClaw plugin from Git](../integrations/reflex/openclaw-plugin/README.md). This page covers the separately published Python package and MCP retrieval.
+
 ## Install the rc6 preview
 
 Python 3.10+ and Git are required. Install the package in an isolated

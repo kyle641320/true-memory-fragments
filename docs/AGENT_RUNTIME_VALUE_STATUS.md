@@ -1,8 +1,14 @@
-# Authoritative Agent runtime value status
+# Agent results by experiment
 
-**Single authoritative experiment ruling — updated 2026-08-28.** Read this page before interpreting any older A/B report. Older reports preserve their original observations; they are not interchangeable because they test different delivery modes. The 2026-08-28 `GUAVA_M10_PREREAD_R50` result supersedes the older blanket "Agent-outcome-unproven" wording only for one narrow value class: stale-context safety.
+## December 2026 · OpenClaw write checks
 
-## Current ruling
+[60-pair controlled evaluation and limitations](validation/2026-12-18-reflex.md) · [Plugin guide](../integrations/reflex/openclaw-plugin/README.md)
+
+Ten paired TypeScript continuations followed a change by another agent. TMF stopped all ten stale writes and all ten callers then passed, versus zero without TMF. Across six categories the plugin stopped 40 of 60 first stale writes. Final results were 36/60 with TMF and 0/60 without it. The sample required demonstrated breakage. It does not measure false blocks, general productivity or production reliability.
+
+## Historical evaluations through August 2026
+
+The rest of this page preserves the earlier conclusions for their original mechanisms and dates. Keep retrieval, injected notes, graph gating and write interception separate. Do not pool these results with December.
 
 | Evidence | Result | What it proves |
 |---|---|---|
@@ -48,7 +54,7 @@ TMF is designed to solve the **"tunnel vision bug" problem**:
 
 `GUAVA_M10_PREREAD_R50` validly tests one subclaim: when old memory/documentation points at a stale boundary, TMF stale-gating prevents that stale boundary from being injected and avoids wrong-site edits. It does not fully test the broader Phase A→B cross-session continuity/productivity hypothesis.
 
-## Why existing experiments don't test the core hypothesis
+## Why the earlier experiments did not test the core hypothesis
 
 | Experiment | What it tested | Why it's invalid |
 |---|---|---|
@@ -123,7 +129,7 @@ To test TMF's core hypothesis:
 
 **No experiment has met these criteria yet.**
 
-## Summary
+## August summary
 
 TMF's middleware mechanics work (freshness detection, stale blocking, localized reread). `GUAVA_M10_PREREAD_R50` adds scoped Agent-outcome evidence: stale context caused severe wrong-boundary edits in preread/doc controls, while TMF stale-gating avoided that stale pollution and returned behavior near SOURCE_ONLY. The broader product hypothesis — durable cross-session call-chain continuity with net productivity/economic value — remains only partially tested and needs replication.
 

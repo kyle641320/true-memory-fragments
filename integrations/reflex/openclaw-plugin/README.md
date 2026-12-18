@@ -1,58 +1,72 @@
-# OpenClaw plugin
+# TMF for OpenClaw
 
-This adapter registers TMF's `before_tool_call` hard gate and advisory
-`session_start` calibration without changing gateway configuration.
+[Project home](../../../README.md) · [60-pair evaluation](../../../docs/validation/2026-12-18-reflex.md) · [Other hosts](../README.md)
 
-## Build and test
+Use this developer preview when one coding agent may change source another has read. It works where the caller can see the changed dependency on disk. It does not sync separate worktrees or watch branches on a remote.
 
-```sh
-npm ci
-npm test
-npm run build
-npm run typecheck
-```
+## Try it without a gateway
 
-## Linked install
-
-From this directory:
+Use Git, Node.js 24 with npm, and Python 3.10+ with `python3` on PATH. Start at the repository root.
 
 ```sh
-openclaw plugins install --link .
+cd integrations/reflex/openclaw-plugin
+npm ci --ignore-scripts
+node demo.cjs
 ```
 
-Configure `plugins.entries.tmf-reflex.config.repos` with explicit `repoRoot`
-and optional `stateRoot` values; see the parent README. Then use the normal
-OpenClaw plugin inspection/configuration workflow for the installed version.
-Restarting or editing a production gateway remains a deployment decision.
+[The demo](demo.cjs) creates a temporary Git repository. Two scripted sessions call the real before and after callbacks. Look for `need_read`, `stale_retry` and then `ALLOWED`. Both refusals must leave the target absent. The demo needs no API credentials, model or gateway. It does not change your OpenClaw configuration.
 
-## Remove / rollback
+To check the plugin itself, run `npm run typecheck` and `node --test --test-concurrency=1 tests/*.test.cjs` from this directory. These tests use local fixtures. They do not prove that your host dispatches the hooks.
 
-Use OpenClaw's supported plugin removal workflow for the installed plugin ID
-`tmf-reflex`, or remove the linked entry through the same configuration manager
-that created it. Do not delete source files as an uninstall mechanism. Preserve
-and restore a configuration backup if deployment policy requires rollback.
+## Link a checkout
 
-## Boundaries
+1. Keep the whole TMF checkout together. The plugin uses sibling Python scripts and the engine in the checkout. A standalone copy of this folder or a PyPI-only installation is insufficient.
+2. In a test profile, review the plugin and back up your existing configuration. From the plugin directory, run `openclaw plugins install --link .`. This links the local directory, so subsequent edits there affect the host.
+3. Merge the following entry into `plugins.entries`. Replace both absolute paths. The repository is the project the agents edit. The Python interpreter must be able to run TMF. Keep one unambiguous repository match per target file.
 
-Pathless/ambiguous actions, missing state, engine failures and unsupported
-claims fail open. Repository routing requires exactly one configured match.
-No telemetry, credentials, runtime ledgers or machine-specific defaults ship in
-this package.
+```json
+{
+  "tmf-reflex": {
+    "enabled": true,
+    "config": {
+      "enabled": true,
+      "mode": "block",
+      "python": "/absolute/path/to/python3",
+      "repos": [
+        { "repoRoot": "/absolute/path/to/task-repo" }
+      ]
+    }
+  }
+}
+```
 
-## Recovery Read lifecycle
+4. Apply the profile's normal reload or restart procedure. Check `openclaw plugins inspect tmf-reflex` and your plugin allowlist. Verify that the gateway dispatches both `before_tool_call` and `after_tool_call` for the same invocation. A listed plugin alone cannot prove interception. See the [OpenClaw plugin commands](https://docs.openclaw.ai/cli/plugins) and [configuration schema](openclaw.plugin.json).
+5. Test in a disposable project. Have A read a local TypeScript module, then let B change an export in that checkout. Have A write a different file importing it. Verify the attempted write is refused before it reaches disk. A read by B should not satisfy A's reread requirement. If the write proceeds, check the matched paths, session IDs, read results and hook delivery before relying on the integration.
 
-Once a stale collision is pending, an exact recovery `read` is not treated as a
-normal dangerous retry. `before_tool_call` first verifies the canonical stale
-path, anchor coverage, unchanged source blob, and current localized TMF warm;
-it then registers a candidate and allows the Read to execute. Only a successful
-matching `after_tool_call` promotes that candidate to an observation. Failed or
-missing results never unlock the edit.
+The default state directory is `<repoRoot>/.tmf`. To store state elsewhere, specify an absolute `stateRoot` ending in `.tmf` under the repo entry. Keep state private and out of Git.
 
-OpenClaw lifecycle payloads can carry `offset` and `limit` as either integers or
-decimal strings. Both representations are normalized with the same strict
-positive-integer policy; fractional, negative, and malformed values do not
-cover an anchor. When TMF cannot provide a reliable symbol anchor, the plugin
-requires a demonstrable whole-file Read: line 1 plus no limit, or a positive
-limit at least as large as the current file's line count. This preserves the
-conservative boundary without rejecting OpenClaw's normal `offset: 1,
-limit: 2000` whole-file request.
+## What to do after a block
+
+- **`need_read`** — use the same agent session to read the named current source. Include the requested lines, or read the whole file when there is no reliable anchor. A request alone is insufficient. The matching successful tool result must contain verifiable source text.
+- **`need_warm`** — a file-level claim may need a [local refresh](../README.md). Follow the returned path and verify the refreshed source before trying the edit again.
+- **`stale_retry`** — the projected file still matches a blocked draft. Switching from edit to patch or changing the replacement range can leave the result identical. Check the changed behavior and revise the affected code.
+- **`unchanged_java_use`** — the tracked Java use has not changed. A change to unrelated lines need not clear the block.
+
+An allowed draft can still be wrong. Run the project's tests.
+
+## Coverage and limits
+
+| Path | What to expect |
+| --- | --- |
+| TypeScript and JavaScript | The plugin follows supported static relative imports, re-exports and literal relative `require` calls from projected file contents. Traversal is local and bounded. Reading an intermediate import during analysis does not count as an agent read. |
+| Python | The file gate uses warmed claims. The plugin can also track supported receivers and cross-file calls. Do not rely on it for implicit language behavior. |
+| Java | Use the Python `[java]` extra, a JDK and an explicit `TMF_JAVA_CLASSPATH` for classpath-backed observations. The file gate and cross-file attribution have different requirements. |
+| Other inputs | Computed imports, unknown paths, shell writes, configuration data and tools outside these hooks may escape detection. Missing data or checks can result in no block. |
+
+Use the Python interpreter that the plugin will run. For Java, install the extra from the checkout root with `python3 -m pip install -e ".[java]"` in the intended virtual environment. For Python or Java file checks, warm the target project with `python3 -m tmf.cli warm --repo /absolute/path/to/task-repo`. The local TypeScript demo does not require an index.
+
+**Operational limit.** The plugin checks session, run and tool-call identities so a delayed or reused result cannot silently refresh a different attempt. Missing or reused identities can block calls. One loaded plugin instance retains up to 4,096 receipt identities across sessions. At capacity it can refuse new covered calls with `identity_capacity`. Pending recovery state is in memory, so a process replacement is not a transparent continuation. Evaluate this limit before long-running use.
+
+## Remove the link
+
+Disable `tmf-reflex` through the host's plugin manager, review the linked path and restore the previous configuration as needed. Verify the plugin is no longer active before removing the checkout. Keep any repository state you intend to retain.
