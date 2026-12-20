@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -62,7 +63,7 @@ def refresh_path(repo_root: str | Path, path: str, *, use_model: bool = False) -
     import time
 
     start = time.perf_counter()
-    with store.write_lock():
+    with store.write_lock(), closing(store.index):
         claims = derive_claims_for_path(repo, rel, use_model=use_model)
         _replace_path_claims(store, rel, claims)
     log_event(
@@ -84,7 +85,8 @@ def retrieve_path(repo_root: str | Path, path: str, *, use_model: bool = False) 
     repo = GitRepo(repo_root)
     store = Store(repo.root)
     rel = repo.relpath(path)
-    claims = store.claims_for_path(rel)
+    with closing(store.index):
+        claims = store.claims_for_path(rel)
 
     freshness = {claim.id: check_freshness(repo, claim) for claim in claims}
     stale_items = [

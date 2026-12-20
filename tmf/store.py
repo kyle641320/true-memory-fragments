@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import hashlib
 import json
 import os
@@ -18,7 +17,12 @@ FOREIGN_MARKER = "foreign_store.json"
 
 
 def _machine_hash() -> str:
-    raw = "|".join([socket.gethostname(), str(os.getuid())])
+    if os.name == "nt":
+        domain = os.environ.get("USERDOMAIN", "")
+        user = f"windows:{domain}:{os.getlogin()}".casefold()
+    else:
+        user = str(os.getuid())
+    raw = "|".join([socket.gethostname(), user])
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -135,12 +139,35 @@ class Store:
         """
         self.root.mkdir(parents=True, exist_ok=True)
         path = self.root / ".lock"
-        with path.open("a+", encoding="utf-8") as fh:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        with path.open("a+b", buffering=0) as fh:
+            fd = fh.fileno()
+            if os.name == "nt":
+                import ctypes
+                import msvcrt
+                import time
+                from ctypes.wintypes import HANDLE
+
+                # Always lock byte zero, even past EOF. Win32 lets us distinguish
+                # contention from other errors without relying on CRT errno.
+                kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+                region = (HANDLE(msvcrt.get_osfhandle(fd)), 0, 0, 1, 0)
+                while not kernel.LockFile(*region):
+                    error = ctypes.get_last_error()
+                    if error != 33:  # ERROR_LOCK_VIOLATION
+                        raise ctypes.WinError(error)
+                    time.sleep(0.05)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX)
             try:
                 yield
             finally:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                if os.name == "nt":
+                    if not kernel.UnlockFile(*region):
+                        raise ctypes.WinError(ctypes.get_last_error())
+                else:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
 
     def _stamp_locally_derived(self, claim: Claim) -> Claim:
         body = dict(claim.body or {})
