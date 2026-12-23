@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0rc9 · 2026-12-23
+
+- Add an explicit `tmf_keep` choice in the OpenClaw plugin after a verified dependency reread. No explanation or artificial rewrite is required.
+- Limit the choice to one attempt and confirm actual writes separately. A subsequent change can still trigger a new warning.
+- Use the Git tag or source distribution for the plugin, not the engine wheel. See the [rc9 guide](docs/releases/0.1.0rc9.md).
+
 ## 0.1.0rc8 · 2026-12-23
 
 - Check previously observed JS/TS targets before edits, writes and patches in the OpenClaw plugin. A target-only change requires a verified reread, not a forced rewrite.

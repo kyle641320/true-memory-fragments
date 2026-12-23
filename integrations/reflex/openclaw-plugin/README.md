@@ -90,7 +90,7 @@ If the host permits `before_prompt_build` and provides `currentUserMessage`, the
 - **`stale_retry`** — the projected file still matches a blocked draft. Revise, explicitly keep it, or stop.
 - **`unchanged_java_use`** — the proposal still uses the changed Java dependency. Decide whether to change or keep this use.
 
-### Keep the draft after a dependency change (source checkout after rc8)
+### Keep the draft after a dependency change (rc9)
 
 For example, the price module changed only a comment. You read the changed source and decide your original edit is still appropriate:
 
