@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0rc7 · 2026-12-22
+
+- Fix Windows imports, use a Windows byte-range lock for concurrent writers and close SQLite indexes after path reads and refreshes. Unix locking and existing Unix cache identities are unchanged.
+- Update the installation diagnostic for per-target hook dispatch. The engine wheel does not register host hooks.
+- See the [rc7 upgrade notes](docs/releases/0.1.0rc7.md) for the Python package and separate OpenClaw integration.
+
 ## OpenClaw Reflex preview · 2026-12-18
 
 [Run the two-agent example](README.md#demo) · [Installation](integrations/reflex/openclaw-plugin/README.md) · [What passed and what failed](docs/validation/2026-12-18-reflex.md)

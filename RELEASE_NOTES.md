@@ -1,5 +1,9 @@
 # True Memory Fragments release notes
 
+## Python 0.1.0rc7 · 2026-12-22
+
+[Windows store fixes, diagnostics and upgrade instructions](docs/releases/0.1.0rc7.md)
+
 ## OpenClaw Reflex preview · 2026-12-18
 
 Use the [Git checkout](README.md#demo) for the multi-agent write checks. [Release changes](CHANGELOG.md) · [Test results and scope](docs/validation/2026-12-18-reflex.md) · [Earlier Python rc6 package](docs/releases/0.1.0rc6.md)

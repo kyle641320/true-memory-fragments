@@ -1,32 +1,28 @@
-# Early developer preview: rc6 and MCP stdio
+# Early developer preview: rc7 and MCP stdio
 
 TMF helps coding agents detect outdated source context and retain traceable
 code-chain understanding, so edits consider related callers and dependencies.
 
 For write interception during multi-agent work, use the [OpenClaw plugin from Git](../integrations/reflex/openclaw-plugin/README.md). This page covers the separately published Python package and MCP retrieval.
 
-## Install the rc6 preview
+## Install the rc7 preview
 
 Python 3.10+ and Git are required. Install the package in an isolated
 environment (POSIX shell):
 
 ```sh
 python3 -m venv .venv
-.venv/bin/python -m pip install 'true-memory-fragments[java]==0.1.0rc6'
+.venv/bin/python -m pip install 'true-memory-fragments[java]==0.1.0rc7'
 ```
 
-- [PyPI package](https://pypi.org/project/true-memory-fragments/0.1.0rc6/)
-- [Release assets and SHA256 checksums](https://github.com/kyle641320/true-memory-fragments/releases/tag/v0.1.0rc6)
-- [rc6 release notes](releases/0.1.0rc6.md)
+- [PyPI package](https://pypi.org/project/true-memory-fragments/0.1.0rc7/)
+- [Release assets and SHA256 checksums](https://github.com/kyle641320/true-memory-fragments/releases/tag/v0.1.0rc7)
+- [rc7 release notes](releases/0.1.0rc7.md)
 - [rc6 MCP Registry record and live publication status](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.kyle641320%2Ftrue-memory-fragments/versions/0.1.0-rc6)
 
-The Python package version for this preview is `0.1.0rc6`. The `server.json`
-manifest maps Registry version `0.1.0-rc6` to that same package and pins its Java
-extra to `true-memory-fragments[java]==0.1.0rc6`. Registry publication is a separate
-step after public PyPI verification; the record linked above reports live
-publication status. The explicit rc6 commands below do not depend on Registry
-metadata. MCP uses the same Python package, not a separate binary. Older rc3–rc5
-installation commands are superseded by the rc6 commands here.
+The explicit commands here use Python package `0.1.0rc7`. The separately
+published MCP Registry entry and `server.json` still pin `0.1.0rc6`.
+Use the explicit package version below to run rc7 over stdio.
 
 **This installs the engine, not the Claude Code reflex.** A warmed index and MCP
 connection do not register `PreToolUse`; without that separate hook the agent
@@ -36,7 +32,7 @@ Run it after installation and after changing hook configuration; a successful st
 host fired the hook.
 
 For an existing reflex deployment, update the **whole** `integrations/reflex`
-directory from the rc6 source distribution or tag, including the hook, shared
+directory from the rc7 source distribution or tag, including the hook, shared
 claim selector and local-warm scripts. The engine-only wheel cannot update an
 old hook copy. Install the `[java]` extra in that hook's interpreter. Run a normal
 `tmf warm --repo /absolute/path/to/task-worktree` after upgrading: Java derivation
@@ -48,7 +44,7 @@ Do not equate a complete file index with complete semantic call-graph recall.
 With [uv](https://docs.astral.sh/uv/) installed, start the server directly:
 
 ```sh
-uvx --from 'true-memory-fragments[java]==0.1.0rc6' tmf mcp --repo /absolute/path/to/task-worktree
+uvx --from 'true-memory-fragments[java]==0.1.0rc7' tmf mcp --repo /absolute/path/to/task-worktree
 ```
 
 For clients using the common `mcpServers` JSON layout:
@@ -58,7 +54,7 @@ For clients using the common `mcpServers` JSON layout:
   "mcpServers": {
     "tmf-task": {
       "command": "uvx",
-      "args": ["--from", "true-memory-fragments[java]==0.1.0rc6", "tmf", "mcp", "--repo", "/absolute/path/to/task-worktree"],
+      "args": ["--from", "true-memory-fragments[java]==0.1.0rc7", "tmf", "mcp", "--repo", "/absolute/path/to/task-worktree"],
       "env": {"TMF_MODEL_COMMAND": ""}
     }
   }
@@ -102,7 +98,7 @@ current source directly. Do not silently trust cached TMF output. Reconnect and
 check `tmf_status.repo` before resuming TMF use. No credentials are needed for the
 offline path above.
 
-## rc6 public-package verification
+## Historical public-package verification (rc6)
 
 The public PyPI `0.1.0rc6` wheel and sdist were downloaded and matched the SHA256
 checksums of the reviewed GitHub prerelease assets. A fresh, cache-disabled
