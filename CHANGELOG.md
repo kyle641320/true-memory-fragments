@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0rc8 · 2026-12-23
+
+- Check previously observed JS/TS targets before edits, writes and patches in the OpenClaw plugin. A target-only change requires a verified reread, not a forced rewrite.
+- Match native OpenClaw results to the reader, tool call and projected files. Advance only the writer's existing fingerprint after a confirmed write.
+- The plugin ships in the source distribution and Git tag, not the Python engine wheel. See the [rc8 guide](docs/releases/0.1.0rc8.md).
+
 ## 0.1.0rc7 · 2026-12-22
 
 - Fix Windows imports, use a Windows byte-range lock for concurrent writers and close SQLite indexes after path reads and refreshes. Unix locking and existing Unix cache identities are unchanged.
