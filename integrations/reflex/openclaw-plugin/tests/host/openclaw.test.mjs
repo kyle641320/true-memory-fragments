@@ -1,0 +1,173 @@
+// Contract test, not a Gateway, model or installed-plugin activation test.
+// Use the published host's own coding tools, before wrapper and after dispatcher.
+import {after, test} from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {execFileSync} from 'node:child_process';
+import {pathToFileURL} from 'node:url';
+import {createJiti} from 'jiti';
+
+const host = process.env.TMF_OPENCLAW_ROOT;
+assert.ok(host && path.isAbsolute(host), 'set TMF_OPENCLAW_ROOT to the absolute openclaw package directory');
+assert.equal(JSON.parse(fs.readFileSync(path.join(host,'package.json'),'utf8')).version,'2026.12.17');
+const sandbox = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'tmf-host-')));
+after(() => fs.rmSync(sandbox,{recursive:true,force:true}));
+Object.assign(process.env, {
+  HOME: sandbox, OPENCLAW_STATE_DIR: path.join(sandbox,'state'),
+  OPENCLAW_CONFIG_PATH: path.join(sandbox,'not-configured.json'),
+});
+delete process.env.TMF_JAVA_CLASSPATH;
+delete process.env.TMF_MODEL_COMMAND;
+
+// These are private chunks of exactly this npm release. A host upgrade requires
+// rechecking its output contracts, not silently falling back to mock results.
+const chunk = name => import(pathToFileURL(path.join(host,'dist',name+'.mjs')).href);
+const {t:createTools} = await chunk('core-coding-tools-EKo-PFuA');
+const {o:initHooks} = await chunk('hook-runner-global-DcL0_mi5');
+const {t:dispatchAfter} = await chunk('hook-helpers-S0nQEMXK');
+const {s:wrapBefore} = await chunk('agent-tools.before-tool-call.wrapper-MFCT6lsk');
+const {t:emptyRegistry} = await chunk('registry-empty-zFwjoaX9');
+const tmf = createJiti(import.meta.url,{fsCache:false})('../../index.ts');
+
+const oldSource = 'export const price = 12; // dollars\nexport const tax = 2;\n';
+const newSource = oldSource.replace('12; // dollars','1200; // cents');
+const initial = 'export const total = 0;\n';
+const stale = "import {price} from './price.js';\nexport const total = price;\n";
+const fixed = stale.replace('price;\n','price / 100; // 分 → 元 🪙\n');
+
+function fixture(t, {absolute=false, workspaceOnly=true}={}) {
+  const cwd = fs.mkdtempSync(path.join(sandbox,'repo-'));
+  const file = name => path.join(cwd,name);
+  const arg = name => absolute ? file(name) : name;
+  const save = (name,body) => fs.writeFileSync(file(name),body);
+  const disk = name => fs.readFileSync(file(name),'utf8');
+  execFileSync('git',['init','-q',cwd]);
+  save('price.ts',oldSource);
+  save('cart.ts',initial);
+  const registry = emptyRegistry();
+  const events = [];
+  tmf.resetState();
+  t.after(() => tmf.resetState());
+  tmf.default.register({
+    pluginConfig:{enabled:true,mode:'block',repos:[{repoRoot:cwd}],python:process.env.PYTHON},
+    config:{}, runtime:{agent:{resolveAgentWorkspaceDir:()=>cwd}},
+    on:(hookName,handler)=>registry.typedHooks.push({
+      hookName, pluginId:'tmf-reflex', priority:100,
+      handler:async (e,c) => {
+        const response = await handler(e,c);
+        events.push({hookName,call:c.toolCallId,session:c.sessionKey,run:c.runId,result:e.result,response});
+        return response;
+      },
+    }),
+  });
+  initHooks(registry);
+  const tools = createTools({
+    codingRoot:cwd, containmentRoot:cwd, strictWorkspaceRoot:true, includeBaseCodingTools:true,
+    shellTools:'enabled', applyPatchEnabled:true, applyPatchWorkspaceOnly:true,
+    execDefaults:{}, processDefaults:{}, workspaceOnly, config:{},
+  });
+  let sequence=0;
+  async function call(session,toolName,params) {
+    const toolCallId='call-'+(++sequence);
+    const ctx={agentId:'fixture',workspaceDir:cwd,config:{},sessionKey:cwd+session,
+      sessionId:session+'-id',runId:'run-'+sequence};
+    const tool=wrapBefore(tools.find(x=>x.name===toolName),ctx,{emitDiagnostics:false});
+    const startedAt=Date.now();
+    const result=await tool.execute(toolCallId,params);
+    await dispatchAfter({...ctx,toolName,toolCallId,startedAt,startArgs:params,result});
+    const pair=events.splice(0);
+    assert.deepEqual(pair.map(x=>[x.hookName,x.call,x.session,x.run]),
+      ['before_tool_call','after_tool_call'].map(name=>[name,toolCallId,ctx.sessionKey,ctx.runId]));
+    assert.deepEqual(pair[1].result,result);
+    return {reason:pair[0].response?.blockReason,result};
+  }
+  const read=(params={},who='a')=>call(who,'read',{path:arg('price.ts'),...params});
+  const peer=(body=newSource,name='price.ts')=>call('b','write',{path:arg(name),content:body});
+  const patch=input=>call('a','apply_patch',{input:'*** Begin Patch\n'+input+'*** End Patch'});
+  function update(name,body) {
+    return '*** Update File: '+arg(name)+'\n@@\n-'+initial+body.trimEnd().split('\n').map(s=>'+'+s+'\n').join('');
+  }
+  function submit(tool,content,name='cart.ts') {
+    if(tool==='apply_patch') return patch(update(name,content));
+    return call('a',tool,tool==='edit' ? {path:arg(name),edits:[{oldText:initial,newText:content}]}
+      : {path:arg(name),content});
+  }
+  return {read,peer,submit,patch,update,disk,save,file,call};
+}
+
+for (const tool of ['write','edit','apply_patch']) {
+  for (const options of [{},{absolute:true},{workspaceOnly:false}]) {
+    test(tool+' '+JSON.stringify(options)+': real read, peer, pre-disk refusal, reread, revised receipt',async t=>{
+      const {read,peer,submit,disk}=fixture(t,options);
+      const first=await read();
+      assert.equal(first.result.details.kind,'text');
+      assert.equal(first.result.details.content,oldSource);
+      assert.equal((await peer()).reason,undefined);
+      assert.equal(disk('price.ts'),newSource);
+      const denied=await submit(tool,stale);
+      assert.match(denied.reason??'',/need_read.*price\.ts/);
+      assert.equal(disk('cart.ts'),initial);
+      await read({},'b');
+      assert.match((await submit(tool,stale)).reason??'',/need_read/);
+      assert.equal((await read()).result.content[0].text,newSource);
+      assert.match((await submit(tool,stale)).reason??'',/stale_retry/);
+      assert.equal(disk('cart.ts'),initial);
+      const revised=await submit(tool,fixed);
+      assert.equal(revised.reason,undefined);
+      assert.equal(disk('cart.ts'),fixed);
+      assert.deepEqual(tmf.debugState(),{pending:0,reads:0,mutations:0});
+    });
+  }
+}
+
+test('explicit pages, native footer, CRLF, a second upstream change and recovery',async t=>{
+  const {read,peer,submit,save,disk}=fixture(t);
+  save('price.ts',oldSource.replaceAll('\n','\r\n'));
+  assert.equal((await read({limit:1})).result.details.kind,'truncated');
+  await read({offset:2,limit:1});
+  await peer();
+  assert.match((await submit('write',stale)).reason??'',/need_read/);
+  await read({limit:1});
+  assert.match((await submit('write',fixed)).reason??'',/need_read/);
+  await peer(newSource.replace('1200','1300'));
+  await read({offset:2,limit:1});
+  assert.match((await submit('write',fixed)).reason??'',/need_read/);
+  assert.equal(disk('cart.ts'),initial);
+  await read({limit:1});
+  assert.equal((await submit('write',fixed)).reason,undefined);
+  assert.equal(disk('cart.ts'),fixed);
+  assert.equal(tmf.debugState().pending,0);
+});
+
+test('one patch confirms both pending files, a creation and a deletion',async t=>{
+  const {read,peer,submit,patch,update,save,disk,file}=fixture(t);
+  save('also.ts',initial); save('remove.ts','old\n');
+  await read(); await peer();
+  for(const name of ['cart.ts','also.ts']) {
+    assert.match((await submit('write',stale,name)).reason??'',/need_read/);
+    assert.equal(disk(name),initial);
+  }
+  await read();
+  const response=await patch(update('cart.ts',fixed)+update('also.ts',fixed)+
+    '*** Delete File: remove.ts\n*** Add File: new.ts\n+export {};\n');
+  assert.equal(response.reason,undefined);
+  assert.deepEqual(response.result.details.summary,{added:['new.ts'],modified:['cart.ts','also.ts'],deleted:['remove.ts']});
+  assert.equal(disk('cart.ts'),fixed);
+  assert.equal(disk('also.ts'),fixed);
+  assert.equal(disk('new.ts'),'export {};\n');
+  assert.equal(fs.existsSync(file('remove.ts')),false);
+  assert.deepEqual(tmf.debugState(),{pending:0,reads:0,mutations:0});
+});
+
+for(const scenario of ['unchanged','unrelated','incomplete read','different reader']) {
+  test('no false stop: '+scenario,async t=>{
+    const {read,peer,submit,disk}=fixture(t);
+    await read(scenario==='incomplete read'?{limit:1}:{},scenario==='different reader'?'b':'a');
+    if(scenario!=='unchanged') await peer(newSource,scenario==='unrelated'?'other.ts':'price.ts');
+    assert.equal((await submit('write',stale)).reason,undefined);
+    assert.equal(disk('cart.ts'),stale);
+    assert.equal(tmf.debugState().pending,0);
+  });
+}

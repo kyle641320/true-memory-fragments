@@ -420,7 +420,7 @@ def retained_uses(repo, state, rel, request):
     return False
 
 
-def check(repo,state,rel,tool,args,*,cwd=None):
+def check(repo,state,rel,tool,args,*,cwd=None,verified_reads=None):
     file=snapshot_path(state,rel)
     if not file.exists():return []
     before=(repo/rel).read_text() if (repo/rel).is_file() else ''
@@ -445,9 +445,22 @@ def check(repo,state,rel,tool,args,*,cwd=None):
     from claim_selection import select_file_claims
     store=Store(state.parent); git=GitRepo(str(repo))
     for ref in sorted({e['path'] for e in matched}):
-        current=(repo/ref).read_text();nodes=method_table(ref,current); blob=git.blob_sha(ref)
+        data=(repo/ref).read_bytes()
+        current=data.decode('utf-8').replace('\r\n','\n').replace('\r','\n')
+        nodes=method_table(ref,current); blob=git.blob_sha(ref)
+        # The OpenClaw caller supplies intervals only after matching the before
+        # and after events, content and version. A shared re-warm alone proves
+        # nothing about this reader. None preserves the standalone hook contract.
+        whole_read = verified_reads is None
+        pages = []
+        if verified_reads is not None:
+            receipt = verified_reads.get(ref, {})
+            if receipt.get('sha') == digest(data):
+                pages = receipt['pages']
+                lines = current.count('\n') + int(not current.endswith('\n'))
+                whole_read = any(lo == 1 and hi >= lines for lo, hi in pages)
         claims=select_file_claims(store.iter_claims(),ref)
-        if claims and all(x.bindings[0].file_blob==blob for x in claims):continue
+        if whole_read and claims and all(x.bindings[0].file_blob==blob for x in claims):continue
         refreshed = {(b.qualname, b.line_start, b.line_end, b.fn_hash)
                      for claim in claims for b in claim.bindings if b.file_blob == blob}
         for edge in [e for e in matched if e['path']==ref]:
@@ -485,7 +498,8 @@ def check(repo,state,rel,tool,args,*,cwd=None):
                 candidates=found or [(None,None)]
             for n,b in candidates:
                 if n and (n.qualname, n.line_start, n.line_end, n.class_hash) in refreshed:
-                    continue
+                    if whole_read or any(lo <= n.line_start <= n.line_end <= hi for lo, hi in pages):
+                        continue
                 item=dict(path=ref,qualname=n.qualname if n else cls+'.'+str(name or 'getters'),line_start=n.line_start if n else None,line_end=n.line_end if n else None,detail=reason)
                 existing = next((v for v in result if all(v.get(k)==value for k,value in item.items())), None)
                 if existing is None:

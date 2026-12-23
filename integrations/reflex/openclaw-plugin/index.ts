@@ -7,7 +7,8 @@ import * as os from "node:os";
 import { fileURLToPath } from "node:url";
 
 import {isScript,rememberScript,pythonEdges,type PythonEdge,staleScripts} from "./script-dependencies.ts";
-import {patchTargets, projectedContent, projectedDraft} from "./postimage.mjs";
+import {patchTargets, projectedContent, projectedDraft, mutationPlan, matchesPostimages, type MutationPlan} from "./postimage.mjs";
+import {paginationInt, readWindow, verifiedPage, mutationReceipt} from "./receipts.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const integrationRoot = path.resolve(here, "..");
@@ -18,21 +19,31 @@ const MAX_REASON = 1800;
 
 export interface RepoConfig { repoRoot: string; stateRoot?: string; }
 export interface PluginConfig { enabled?: boolean; mode?: "block"|"approval"; python?: string; tmfRoot?: string; repos?: RepoConfig[]; pendingTtlMs?: number; }
-interface HookContext { sessionKey?: string; sessionId?: string; runId?: string; toolCallId?: string; }
+interface HookContext { agentId?: string; sessionKey?: string; sessionId?: string; runId?: string; toolCallId?: string; }
 interface StalePath { path: string; implicit?: PythonEdge & {current:string|null}; qualname?: string; current_source_blob: string|null; anchor?: {line_start?: number|null; line_end?: number|null; reliable?: boolean}; }
 interface Collision { schema_version: string; collision_id: string; canonical_repo_root: string; canonical_state_root: string; blocked_action_fingerprint: string; blocked_tool: string; blocked_target_path: string; stale_paths: StalePath[]; java_uses?: string[][]; recovery_commands?: string[]; reason?: string; session_identity?: string; run_identity?: string|null; }
-interface Pending { generation: symbol; ttlMs: number; collision: Collision; session: string; cleanupKey?: string; repoKey: string; createdAt: number; expiresAt: number; notices: number; observed: Set<string>; pages: Map<string, [number, number][]>; blockedDrafts:Set<string>; sourceChanged: boolean; }
+interface Pending { generation: symbol; ttlMs: number; collision: Collision; session: string; cleanupKey?: string; repoKey: string; createdAt: number; expiresAt: number; notices: number; observed: Set<string>; pages: Map<string, [number, number][]>; blockedDrafts:Set<string>; sourceChanged: boolean; nativeRead?: boolean; }
 interface ReadCandidate { pendingKey: string; generation: symbol; paths: string[]; blobs: Map<string,string>; params: Record<string,unknown>; file: string; }
-interface MutationCandidate { pendingKey: string; generation: symbol; fingerprint: string; }
+interface MutationCandidate { pendingKey: string; generation: symbol; file: string; draft: string; }
+interface Preparation { identity?: string; candidates: MutationCandidate[]; }
+interface MutationBatch {
+  fingerprint:string; root:string; scope:string; plan:MutationPlan;
+  candidates:MutationCandidate[]; observations:Set<string>;
+}
+interface SourceAttempt {path:string; expected:string; tool:string; scope:string; window?:string}
 
 const pending = new Map<string, Pending>();
 const reads = new Map<string, ReadCandidate[]>();
-const mutations = new Map<string, MutationCandidate>();
+const mutations = new Map<string, MutationBatch>();
+const sourceAttempts = new Map<string,SourceAttempt>();
+const rejected = {read:0, projection:0, receipt:0, postimage:0, upstream:0};
+/** Process-local diagnostics only. Never include source, paths or identities. */
+export function debugReceiptRejections() { return {...rejected}; }
 // No eviction: late public receipts have no invocation-instance token. This
 // registry survives cleanup/reset but NOT module/process replacement.
 export const RECEIPT_IDENTITY_CAPACITY = 4096;
 const MAX_IDENTITY_LENGTH = 256;
-const identities = new Map<string, { tool: string; tainted: boolean }>();
+const identities = new Map<string, { tool: string; sessionId?: string; tainted: boolean }>();
 
 function inside(candidate: string, root: string): boolean {
   const c = path.resolve(candidate), r = path.resolve(root);
@@ -61,11 +72,6 @@ function patchEvents(event:any):any[] {
   try { targets=patchTargets(event.params||{}); } catch { return [event]; }
   return targets.length ? targets.map(file=>({...event,params:{...event.params,file_path:file}})) : [event];
 }
-function scopedPatch(item:any,event:any,ctx:HookContext,index:number,count:number) {
-  if (count===1 || !callKey(ctx,event)) return {item,ctx};
-  const id=JSON.stringify([ctx.toolCallId||event.toolCallId,index]);
-  return {item:{...item,toolCallId:id},ctx:{...ctx,toolCallId:id}};
-}
 export function route(file: string, repos: RepoConfig[]): RepoConfig | undefined {
   const matches = repos.map(canonicalRepo).filter((r) => inside(file, r.repoRoot));
   return matches.length === 1 ? matches[0] : undefined;
@@ -87,16 +93,16 @@ function callKey(ctx: HookContext, event: any): string | undefined {
   const session=values.sessionKey || values.sessionId;
   return session && values.runId && values.toolCallId ? JSON.stringify([session,values.runId,values.toolCallId]) : undefined;
 }
-function reserveIdentity(key:string|undefined, tool:string): string|undefined {
+function reserveIdentity(key:string|undefined, tool:string, sessionId?:string): string|undefined {
   if (!key) return "identity_missing_or_mismatched";
   const prior=identities.get(key);
   if (prior) {
     prior.tainted=true;
-    reads.delete(key); mutations.delete(key);
+    reads.delete(key); mutations.delete(key); sourceAttempts.delete(key);
     return "identity_reused";
   }
   if (identities.size>=RECEIPT_IDENTITY_CAPACITY) return "identity_capacity";
-  identities.set(key,{tool,tainted:false});
+  identities.set(key,{tool,sessionId,tainted:false});
   return undefined;
 }
 function identityBlock(code:string):any {
@@ -110,7 +116,9 @@ function expire(now=Date.now()): void {
     if (!live.length) reads.delete(key);
     else if (live.length!==candidates.length) reads.set(key,live);
   }
-  for (const [key,value] of mutations) if (pending.get(value.pendingKey)?.generation!==value.generation) mutations.delete(key);
+  for (const [key,batch] of mutations) {
+    if (batch.candidates.some(c=>pending.get(c.pendingKey)?.generation!==c.generation)) mutations.delete(key);
+  }
 }
 function blobSha(file: string): string|null {
   try { const data=fs.readFileSync(file); return crypto.createHash("sha1").update(`blob ${data.length}\0`).update(data).digest("hex"); }
@@ -147,8 +155,12 @@ function checkSource(event:any,cwd:string,config:PluginConfig,repo:RepoConfig,se
   }
   const observations=file?.endsWith(".py") && mutationTools.has(tool)
     ? pythonEdges(state,session,path.relative(root,file).split(path.sep).join("/")) : [];
+  // A peer's successful Java mutation re-warms shared claims. Only the
+  // current reader's verified pages can qualify that refresh as a reread.
+  const javaReads=file?.endsWith(".java") && mutationTools.has(tool) && process.env.TMF_JAVA_CLASSPATH
+    ? Object.fromEntries(verifiedSources(session,repoKey(repo),".java")) : undefined;
   const payload=JSON.stringify({tool_name:tool,tool_input:input,cwd,python_observations:observations,
-    projected_source:file?.endsWith(".py") ? projected : undefined});
+    java_verified_reads:javaReads,projected_source:file?.endsWith(".py") ? projected : undefined});
   const env:NodeJS.ProcessEnv={...process.env,TMF_WORKTREE:config.tmfRoot||path.resolve(integrationRoot,"../.."),TMF_STATE_ROOT:canonicalRepo(repo).stateRoot,TMF_REFLEX_NODE:process.execPath};
   const proc=spawnSync(config.python||"python3",[path.join(integrationRoot,"hooks","pre_tool_use.py")],{input:payload,encoding:"utf8",env});
   const decision=parseDecision(proc);
@@ -200,11 +212,16 @@ function resourceDigest(root:string,rel:string):string|null {
   } catch { /* unavailable */ }
   return null;
 }
-function sameRequiredBlobs(value:Pending): "same"|"changed"|"missing" {
+function sameRequiredBlobs(value:Pending, verifiedTarget?:string): "same"|"changed"|"missing" {
   for (const item of value.collision.stale_paths) {
-    const current=blobSha(path.join(value.collision.canonical_repo_root,item.path));
-    if (!current) return "missing";
-    if (current!==item.current_source_blob) return "changed";
+    const file=path.join(value.collision.canonical_repo_root,item.path);
+    // A repaired file may itself have been a stale file-level claim. Its
+    // postimage, not its old version, was verified by the paired receipt.
+    if (file!==verifiedTarget) {
+      const current=blobSha(file);
+      if (!current) return "missing";
+      if (current!==item.current_source_blob) return "changed";
+    }
     const edge=item.implicit;
     if (edge?.resource) {
       const now=resourceDigest(value.collision.canonical_repo_root,edge.resource);
@@ -233,12 +250,6 @@ function rearmSource(value:Pending): void {
   value.expiresAt=value.createdAt+value.ttlMs;
   expire(); // discard both Read and mutation authority from the superseded epoch
 }
-function paginationInt(value:unknown, fallback:number|null):number|null {
-  if (value==null) return fallback;
-  if (typeof value==="number" && Number.isSafeInteger(value)) return value;
-  if (typeof value==="string" && /^\d+$/.test(value.trim())) return Number(value);
-  return null;
-}
 function coversAnchor(params:Record<string,unknown>, item:StalePath, totalLines?:number):boolean {
   const start=paginationInt(params.offset,1);
   const limit=paginationInt(params.limit,null);
@@ -259,28 +270,12 @@ function coversAnchor(params:Record<string,unknown>, item:StalePath, totalLines?
   if (limit==null || limit<=0) return false;
   return start<=item.anchor.line_start! && start+limit-1>=item.anchor.line_end!;
 }
-/** Supported: OpenClaw single text-block Read, exact offset/limit slice, optionally
- * its user-limit continuation notice. No custom probe metadata is trusted.
- * Truncated/adaptive/sanitized/unknown shapes fail closed; use an explicit narrow
- * offset/limit Read covering the anchor to recover. No substring source search. */
+/** Verify the returned interval before testing the declaration's anchor. */
 export function actualReadCovers(result:any, params:Record<string,unknown>, item:StalePath, source:string):boolean {
-  if (!result || result.isError || result.error || !Array.isArray(result.content) || result.content.length!==1) return false;
-  if (result.details != null && (typeof result.details!=="object" || Object.keys(result.details).length>0)) return false;
-  const block=result.content[0];
-  if(block?.type!=="text" || typeof block.text!=="string") return false;
-  const start=paginationInt(params.offset,1), limit=paginationInt(params.limit,null);
-  if(start==null || start<1 || (params.limit!=null && (limit==null || limit<1))) return false;
-  const lines=source.split("\n");
-  if(start>lines.length) return false;
-  const end=limit==null?lines.length:Math.min(lines.length,start-1+limit);
-  const selected=lines.slice(start-1,end).join("\n");
-  // Built-in base Read caps at 2000 lines/51200 bytes. Refuse larger receipts,
-  // including adaptive concatenation, even if they resemble complete source.
-  if(end-start+1>2000 || Buffer.byteLength(selected,"utf8")>51200) return false;
-  const expected=end<lines.length ? `${selected}\n\n[${lines.length-end} more lines in file. Use offset=${end+1} to continue.]` : selected;
-  if(block.text!==expected) return false;
-  const total=source.length===0?0:lines.length-(source.endsWith("\n")?1:0);
-  return coversAnchor({offset:start,limit:end-start+1},item,total);
+  const page=verifiedPage(result,params,source,true);
+  if (!page) return false;
+  const total=source.length===0?0:source.split("\n").length-Number(source.endsWith("\n"));
+  return coversAnchor({offset:page[0],limit:page[1]-page[0]+1},item,total);
 }
 function actionFingerprint(toolName:string,params:Record<string,unknown>,rel:string):string {
   const stable=(v:any):string=>Array.isArray(v)?`[${v.map(stable).join(",")}]`:v&&typeof v==="object"?`{${Object.keys(v).sort().map(k=>`${JSON.stringify(k)}:${stable(v[k])}`).join(",")}}`:JSON.stringify(v);
@@ -291,23 +286,6 @@ function dependencyMatch(value:Pending,tool:string,file:string|undefined):boolea
   return path.resolve(file)===path.join(value.collision.canonical_repo_root,value.collision.blocked_target_path) ;
 }
 
-// Native Read and plain paged adapters both return exact source. Only a verified
-// byte-for-byte range contributes to recovery for the currently bound version.
-function verifiedPage(result:any,params:Record<string,unknown>,source:string):[number,number]|undefined {
-  if (!result || result.isError || result.error || result.ok===false || result.status!==undefined ||
-      (result.details!=null && (typeof result.details!=="object" || Object.keys(result.details).length)) ||
-      !Array.isArray(result.content) || result.content.length!==1) return;
-  const part=result.content[0];
-  if (part?.type!=="text" || typeof part.text!=="string") return;
-  const start=paginationInt(params.offset,1), limit=paginationInt(params.limit,2000);
-  const lines=source.split("\n");
-  if (start===null || limit===null || start<1 || limit<1 || start>lines.length) return;
-  const end=Math.min(lines.length,start-1+limit), bytes=lines.slice(start-1,end).join("\n");
-  if (end-start+1>2000 || Buffer.byteLength(bytes)>51200) return;
-  const continuation=bytes+"\n\n["+(lines.length-end)+" more lines in file. Use offset="+(end+1)+" to continue.]";
-  if (part.text!==bytes && !(end<lines.length && part.text===continuation)) return;
-  return [start,end];
-}
 function mergePages(pages:[number,number][],page:[number,number]):[number,number][] {
   const merged:[number,number][]=[];
   for (const [start,end] of [...pages,page].sort((a,b)=>a[0]-b[0])) {
@@ -323,6 +301,7 @@ function supportsReadRecovery(file:string):boolean {
 function finishSourceRead(active:Pending,rel:string,text:string,digest:string,result:any,params:Record<string,unknown>,config:PluginConfig):void {
   const page=verifiedPage(result,params,text);
   if (!page || active.observed.has(rel)) return;
+  if (result.details?.kind) active.nativeRead=true;
   const pages=mergePages(active.pages.get(rel)||[],page);
   active.pages.set(rel,pages);
   const count=Math.max(1,text.split("\n").length-(text.endsWith("\n")?1:0));
@@ -385,7 +364,7 @@ function mergeEvidence<T>(previous:T[],incoming:T[]):T[] {
   return [...new Map([...previous,...incoming].map(item=>[JSON.stringify(item),item] as const)).values()];
 }
 
-function checkTarget(event:any,cwd:string,config:PluginConfig,ctx:HookContext={}):any {
+function checkTarget(event:any,cwd:string,config:PluginConfig,ctx:HookContext,request:Preparation):any {
   expire();
   const toolName=String(event.toolName||"").toLowerCase(), params=event.params||{};
   if (!touchTools.has(toolName)) return undefined; // shell cannot unlock
@@ -393,8 +372,12 @@ function checkTarget(event:any,cwd:string,config:PluginConfig,ctx:HookContext={}
   let repo:RepoConfig|undefined;
   try { repo=route(file,config.repos||[]); } catch { return block(config,"state_root_error"); }
   if (!repo) return undefined;
-  const identity=callKey(ctx,event), identityError=reserveIdentity(identity,toolName);
-  if (identityError) return identityBlock(identityError);
+  const identity=callKey(ctx,event);
+  if (!request.identity) {
+    const error=reserveIdentity(identity,toolName,ctx.sessionId??event.sessionId);
+    if (error) return identityBlock(error);
+    request.identity=identity;
+  }
   const session=JSON.parse(identity!)[0] as string;
   const key=pendingKey(session,repo,file);
   const active=pending.get(key);
@@ -433,7 +416,9 @@ function checkTarget(event:any,cwd:string,config:PluginConfig,ctx:HookContext={}
       candidates.push({pendingKey:key,generation:active.generation,paths:matches.map(x=>x.path),blobs:new Map(matches.map(x=>[x.path,x.current_source_blob!])),params:{...params},file:path.resolve(file)});
     }
     if (candidates.length) { reads.set(identity!,candidates); return undefined; }
-    if (hasPending || file.endsWith(".py")) return undefined;
+    // Script observations are exclusively from the paired Read result. The
+    // Python file-claim hook has no JS/TS language and cannot validate them.
+    if (hasPending || file.endsWith(".py") || isScript(file)) return undefined;
   }
 
   if (active && dependencyMatch(active,toolName,file)) {
@@ -451,6 +436,15 @@ function checkTarget(event:any,cwd:string,config:PluginConfig,ctx:HookContext={}
           uses.length ? mergeEvidence(previous.stale_paths,incoming.stale_paths) : incoming.stale_paths;
         const additional=uses.length!==(previous.java_uses?.length || 0) ||
           ((script || uses.length>0) && paths.length>previous.stale_paths.length);
+        // While waiting on the same script evidence, a need_read response
+        // defers review; it is not a new collision against the revised text.
+        // Preserve every actual collision draft (including a new dependency)
+        // across retries and tools. The original is still rejected after Read.
+        if (script && !additional && toolName===previous.blocked_tool &&
+            incoming.stale_paths.every(dep=>!active.observed.has(dep.path) &&
+              previous.stale_paths.some(p=>p.path===dep.path && p.current_source_blob===dep.current_source_blob))) {
+          return block(config,"need_read",active);
+        }
         if (additional || toolName!==previous.blocked_tool) {
           active.generation=Symbol("pending-generation");
           active.collision={...incoming,stale_paths:paths,java_uses:uses,session_identity:session,run_identity:event.runId||ctx.runId||null};
@@ -486,9 +480,7 @@ function checkTarget(event:any,cwd:string,config:PluginConfig,ctx:HookContext={}
         if (proof.retained!==false) return block(config,"draft_unverified",active);
       } catch { return block(config,"draft_unverified",active); }
     }
-    const ck=callKey(ctx,event);
-    if (!ck) return block(config,"engine_error",active);
-    mutations.set(ck,{pendingKey:key!,generation:active.generation,fingerprint:actionFingerprint(toolName,params,rel)});
+    request.candidates.push({pendingKey:key,generation:active.generation,file,draft});
     return undefined;
   }
 
@@ -511,72 +503,41 @@ function checkTarget(event:any,cwd:string,config:PluginConfig,ctx:HookContext={}
   return block(config,"need_warm");
 }
 
-/** Positive receipts for the installed built-in Edit/Write contract only.
- * Unknown/custom/apply_patch shapes retain pending (pathless patch is outside
- * this gate). This is receipt evidence, not an independent filesystem oracle. */
-function successfulMutation(tool:string, event:any):boolean {
-  const result=event.result;
-  if (event.error!==undefined && event.error!==null) return false;
-  if (!result || typeof result!=="object" || Array.isArray(result)) return false;
-  if ((result.error!==undefined && result.error!==null) ||
-      (result.isError!==undefined && result.isError!==false) ||
-      result.status!==undefined || (result.ok!==undefined && result.ok!==true)) return false;
-  if (!Array.isArray(result.content) || result.content.length!==1) return false;
-  const text=result.content[0];
-  if (text?.type!=="text" || typeof text.text!=="string") return false;
-  const params=event.params||{};
-  const file=params.path ?? params.file_path;
-  if (typeof file!=="string" || !file) return false;
-  if (tool==="edit" && Array.isArray(params.edits) && params.edits.length>0 &&
-      params.edits.every((e:any)=>e && typeof e.oldText==="string" && typeof e.newText==="string"))
-    return text.text===`Successfully replaced ${params.edits.length} block(s) in ${file}.`;
-  // Installed Write says "bytes" but uses JS string.length (UTF-16 units).
-  if (tool==="write" && typeof params.content==="string")
-    return text.text===`Successfully wrote ${params.content.length} bytes to ${file}`;
-  return false;
-}
-
-function finishTarget(event:any,cwd:string,config:PluginConfig,ctx:HookContext={},confirmed=false):void {
-  expire();
-  const ck=callKey(ctx,event); if(!ck) return;
-  const tool=String(event.toolName||"").toLowerCase();
-  const ownership=identities.get(ck);
-  if (!ownership || ownership.tainted || ownership.tool!==tool) return;
-  if(tool==="read") {
-    const candidates=reads.get(ck); reads.delete(ck); if(!candidates || event.error) return;
-    for (const candidate of candidates) {
-      const active=pending.get(candidate.pendingKey); if(!active || active.generation!==candidate.generation) continue;
-      if (resolveFile(event.params||{},cwd)!==candidate.file ||
-          paginationInt(event.params?.offset,1)!==paginationInt(candidate.params.offset,1) ||
-          paginationInt(event.params?.limit,null)!==paginationInt(candidate.params.limit,null)) continue;
-      for(const rel of candidate.paths) {
-        const file=path.join(active.collision.canonical_repo_root,rel);
-        const items=active.collision.stale_paths.filter(x=>x.path===rel);
-        try {
-          const bytes=fs.readFileSync(file), text=bytes.toString("utf8");
-          const digest=crypto.createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
-          if(digest!==candidate.blobs.get(rel) || !Buffer.from(text,"utf8").equals(bytes)) continue;
-          if (supportsReadRecovery(rel)) {
-            finishSourceRead(active,rel,text,digest,event.result,candidate.params,config);
-            continue;
-          }
-          if(items.every(item=>actualReadCovers(event.result,candidate.params,item,text)) && blobSha(file)===digest) active.observed.add(rel);
-        } catch { /* missing/unreadable is not an observation */ }
-      }
+function finishRead(key:string,event:any,cwd:string,config:PluginConfig):void {
+  const candidates=reads.get(key); reads.delete(key);
+  if (!candidates || event.error!=null) return;
+  for (const candidate of candidates) {
+    const active=pending.get(candidate.pendingKey); if(!active || active.generation!==candidate.generation) continue;
+    if (resolveFile(event.params||{},cwd)!==candidate.file ||
+        !readWindow(candidate.params) || readWindow(event.params||{})!==readWindow(candidate.params)) continue;
+    for(const rel of candidate.paths) {
+      const file=path.join(active.collision.canonical_repo_root,rel);
+      const items=active.collision.stale_paths.filter(x=>x.path===rel);
+      try {
+        const bytes=fs.readFileSync(file), text=bytes.toString("utf8");
+        const digest=crypto.createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+        if(digest!==candidate.blobs.get(rel) || !Buffer.from(text,"utf8").equals(bytes)) continue;
+        if (supportsReadRecovery(rel)) {
+          finishSourceRead(active,rel,text,digest,event.result,candidate.params,config);
+          continue;
+        }
+        if(items.every(item=>actualReadCovers(event.result,candidate.params,item,text)) && blobSha(file)===digest) active.observed.add(rel);
+      } catch { /* missing/unreadable is not an observation */ }
     }
-    return;
   }
-  const candidate=mutations.get(ck); mutations.delete(ck); if(!candidate || !(confirmed || successfulMutation(tool,event))) return;
-  const active=pending.get(candidate.pendingKey); if(!active || active.generation!==candidate.generation) return;
-  const file=resolveFile(event.params||{},cwd);
-  if(!file) return;
-  const rel=path.relative(active.collision.canonical_repo_root,file).split(path.sep).join("/");
-  if (active.collision.java_uses?.length && !confirmed) return;
-  if(actionFingerprint(tool,event.params||{},rel)===candidate.fingerprint) pending.delete(candidate.pendingKey);
 }
-const sourceAttempts=new Map<string,{path:string; expected:string; tool:string; scope:string; offset:number|null; limit:number|null}>();
 // Only verified intervals are held here, never file contents or fragments across versions.
 const sourcePages=new Map<string,{session:string;sha:string;pages:[number,number][]}>();
+function verifiedSources(session:string,scope:string,suffix:string,omit?:string) {
+  const entries=[];
+  for (const [id,source] of sourcePages) {
+    if (source.session!==session) continue;
+    const [,owner,rel]=JSON.parse(id);
+    if (owner===scope && rel!==omit && rel.endsWith(suffix))
+      entries.push([rel,{sha:source.sha,pages:source.pages}] as const);
+  }
+  return entries;
+}
 const currentTasks=new Map<string,string>();
 function observation(config:PluginConfig,repo:RepoConfig,record:any):any {
   const root=config.tmfRoot||path.resolve(integrationRoot,"../..");
@@ -596,28 +557,10 @@ function sourceTarget(event:any,cwd:string,config:PluginConfig){
   const repo=route(file,config.repos||[]);if(!repo)return;
   return {repo,file,rel:path.relative(canonicalRepo(repo).repoRoot,file).split(path.sep).join("/")};
 }
-function recordBefore(event:any,cwd:string,config:PluginConfig,ctx:HookContext){
-  const target=sourceTarget(event,cwd,config), key=callKey(ctx,event);if(!target||!key)return;
-  const tool=String(event.toolName).toLowerCase();let expected;
-  if(tool==="read" && fs.existsSync(target.file))expected=crypto.createHash("sha256").update(fs.readFileSync(target.file)).digest("hex");
-  else if(mutationTools.has(tool))expected=projectedDraft(tool,event.params,canonicalRepo(target.repo).repoRoot,cwd,target.file);
-  if(expected){if(sourceAttempts.size>=RECEIPT_IDENTITY_CAPACITY)sourceAttempts.delete(sourceAttempts.keys().next().value!);sourceAttempts.set(key,{path:target.rel,tool,expected,scope:repoKey(target.repo),
-      offset:paginationInt(event.params?.offset,1),limit:paginationInt(event.params?.limit,2000)});}
-}
-function recordAfter(event:any,cwd:string,config:PluginConfig,ctx:HookContext){
-  const key=callKey(ctx,event);if(!key)return;const attempt=sourceAttempts.get(key);sourceAttempts.delete(key);
-  const target=sourceTarget(event,cwd,config);if(!attempt||!target||attempt.scope!==repoKey(target.repo)||attempt.path!==target.rel||attempt.tool!==String(event.toolName).toLowerCase()||identities.get(key)?.tainted||event.error!=null||event.result?.error!=null||event.result?.isError||event.result?.ok===false||event.result?.status!==undefined)return;
-  const content=event.result?.content;
-  if(!Array.isArray(content)||content.length!==1||content[0]?.type!=="text"||typeof content[0].text!=="string")return;
-  const text=content[0].text, action=attempt.tool==="read"?"read":"write";
-  if(action==="write" && !successfulMutation(attempt.tool,event)) {
-    let targets=[target.rel];
-    if (attempt.tool==="apply_patch") {
-      try { targets=patchTargets(event.params).map(p=>path.relative(canonicalRepo(target.repo).repoRoot,path.resolve(cwd,p)).split(path.sep).join("/")); }
-      catch { return; }
-    }
-    if (text!=="Successfully updated "+targets.join(", ")) return;
-  }
+function recordSource(key:string, event:any, config:PluginConfig, target:NonNullable<ReturnType<typeof sourceTarget>>,
+                      attempt:SourceAttempt) {
+  if (attempt.scope!==repoKey(target.repo) || attempt.path!==target.rel || event.error!=null) return false;
+  const action=attempt.tool==="read"?"read":"write";
   if (attempt.expected==='absent') return action==='write' && !fs.existsSync(target.file);
   if (!fs.existsSync(target.file)) return;
   const bytes=fs.readFileSync(target.file);
@@ -626,19 +569,19 @@ function recordAfter(event:any,cwd:string,config:PluginConfig,ctx:HookContext){
   let ranges:[number,number][]|undefined;
   if(action==="read") {
     const source=bytes.toString("utf8"),params=event.params||{};
-    if(!session || !Buffer.from(source).equals(bytes) || attempt.offset!==paginationInt(params.offset,1)
-       || attempt.limit!==paginationInt(params.limit,2000)) return false;
+    if(!session || !Buffer.from(source).equals(bytes) || !attempt.window || attempt.window!==readWindow(params)) return false;
     const page=verifiedPage(event.result,params,source);
-    if(!page) return false;
+    if(!page) { rejected.read++; return false; }
     const id=JSON.stringify([session,attempt.scope,target.rel]),prior=sourcePages.get(id);
     const pages=mergePages(prior?.sha===attempt.expected ? prior.pages : [],page);
     const count=source.split("\n").length-(source.endsWith("\n")?1:0);
     sourcePages.delete(id);
-    if(target.file.endsWith(".py") || pages[0][0]!==1 || pages[0][1]<count) {
+    const complete=pages[0][0]===1 && pages[0][1]>=count;
+    if(!complete || !isScript(target.file)) {
       if(sourcePages.size>=RECEIPT_IDENTITY_CAPACITY) sourcePages.delete(sourcePages.keys().next().value!);
       sourcePages.set(id,{session,sha:attempt.expected,pages});
-      ranges=pages;
     }
+    if(target.file.endsWith(".py") || !complete) ranges=pages;
     if(isScript(target.file)) {
       if(!ranges) {
         const digest=crypto.createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest("hex");
@@ -650,13 +593,7 @@ function recordAfter(event:any,cwd:string,config:PluginConfig,ctx:HookContext){
   if(target.file.endsWith(".py")) {
     if(action==="write" && bytes.length<=1048576) {
       const {repoRoot:root,stateRoot:state}=canonicalRepo(target.repo);
-      const entries=[];
-      for(const [id,source] of sourcePages) {
-        if(source.session!==session) continue;
-        const [,scope,rel]=JSON.parse(id);
-        if(scope===attempt.scope && rel!==target.rel && rel.endsWith(".py"))
-          entries.push([rel,{sha:source.sha,pages:source.pages}]);
-      }
+      const entries=verifiedSources(session,attempt.scope,".py",target.rel);
       const previous=pythonEdges(state,session,target.rel);
       if(!entries.length && !previous.length) return false;
       const edges=inspectPython(config,{root,rel:target.rel,expected:attempt.expected,
@@ -669,20 +606,126 @@ function recordAfter(event:any,cwd:string,config:PluginConfig,ctx:HookContext){
   observation(config,target.repo,{action,path:target.rel,sha:attempt.expected,ranges,task:currentTasks.get(session)||""});
   return action==="write";
 }
-export function runPreToolUse(event:any,cwd:string,config:PluginConfig,ctx:HookContext={}):any {
-  const events=patchEvents(event).map((item,i,all)=>scopedPatch(item,event,ctx,i,all.length));
-  for (const scoped of events) {
-    const result=checkTarget(scoped.item,cwd,config,scoped.ctx);
-    if (result) return result;
+function prepareMutation(key:string,event:any,items:any[],cwd:string,config:PluginConfig,candidates:MutationCandidate[]) {
+  const observations=new Set<string>();
+  for (const item of items) {
+    const target=sourceTarget(item,cwd,config);
+    if (target) observations.add(target.file);
   }
-  for (const scoped of events) recordBefore(scoped.item,cwd,config,scoped.ctx);
+  if (!candidates.length && !observations.size) return;
+  const file=candidates[0]?.file ?? observations.values().next().value!;
+  const repo=route(file,config.repos||[]);
+  if (!repo) throw Error("Missing mutation scope");
+  const root=repo.repoRoot, scope=repoKey(repo), tool=String(event.toolName).toLowerCase();
+  const params=event.params||{};
+  const plan=mutationPlan(tool,params,root,cwd,file);
+  for (const target of plan.expected.keys()) {
+    const owner=route(target,config.repos||[]);
+    if (!owner || repoKey(owner)!==scope) throw Error("Ambiguous mutation scope");
+  }
+  if (candidates.some(c=>plan.expected.get(c.file)!==c.draft)) throw Error("Draft changed during dispatch");
+  mutations.set(key,{root,scope,plan,candidates,observations,fingerprint:actionFingerprint(tool,params,cwd)});
 }
-export function runAfterToolCall(event:any,cwd:string,config:PluginConfig,ctx:HookContext={}):void {
-  patchEvents(event).forEach((item,i,all)=>{
-    const scoped=scopedPatch(item,event,ctx,i,all.length);
-    const confirmed=recordAfter(scoped.item,cwd,config,scoped.ctx);
-    finishTarget(scoped.item,cwd,config,scoped.ctx,confirmed===true);
-  });
+
+function finishMutation(key:string, event:any, cwd:string, config:PluginConfig):number|undefined {
+  const batch=mutations.get(key); mutations.delete(key);
+  if (!batch) return;
+  const {root,scope,plan,candidates,observations}=batch;
+  const tool=String(event.toolName).toLowerCase(), params=event.params||{};
+  const receipt=mutationReceipt(tool,params,event.result,root,plan);
+  if (event.error!=null || !receipt || actionFingerprint(tool,params,cwd)!==batch.fingerprint) {
+    rejected.receipt++; return;
+  }
+  for (const file of plan.expected.keys()) {
+    const repo=route(file,config.repos||[]);
+    if (!repo || repoKey(repo)!==scope) { rejected.receipt++; return; }
+  }
+  if (plan.changed && candidates.some(c=>!plan.changed!.has(c.file))) {
+    rejected.receipt++; return;
+  }
+  const verified=matchesPostimages(root,plan.expected);
+  // The original bare Edit adapter supplied only a literal acknowledgement.
+  // Never extend that weaker interface to native reads, scripts, Java, new
+  // receipt formats, or source observations.
+  const legacy=receipt==="legacy-edit" && identities.get(key)?.sessionId===undefined &&
+    candidates.length===1 && !isScript(candidates[0].file) && !candidates[0].file.endsWith(".java") &&
+    !pending.get(candidates[0].pendingKey)?.nativeRead && Array.isArray(params.edits);
+  if (!verified && !legacy) { rejected.postimage++; return; }
+  for (const c of candidates) {
+    const active=pending.get(c.pendingKey);
+    if (!active || active.generation!==c.generation) return;
+    if (sameRequiredBlobs(active,verified ? c.file : undefined)!=="same") {
+      rejected.upstream++; return;
+    }
+  }
+  const confirmed=new Set<string>();
+  if (verified && observations.size) {
+    for (const item of patchEvents(event)) {
+      const target=sourceTarget(item,cwd,config);
+      if (!target || !observations.has(target.file) || (plan.changed && !plan.changed.has(target.file))) continue;
+      const expected=plan.expected.get(target.file);
+      if (expected && recordSource(key,item,config,target,{path:target.rel,scope,tool,expected}))
+        confirmed.add(target.file);
+    }
+  }
+  if (candidates.some(c=>pending.get(c.pendingKey)?.collision.java_uses?.length && !confirmed.has(c.file))) return;
+  // Python/Java bookkeeping can run out of process. Check the targets and
+  // upstream again if that work took place while a recovery was in flight.
+  if (verified && observations.size && candidates.length) {
+    if (!matchesPostimages(root,plan.expected)) { rejected.postimage++; return; }
+    if (candidates.some(c=>sameRequiredBlobs(pending.get(c.pendingKey)!,c.file)!=="same")) {
+      rejected.upstream++; return;
+    }
+  }
+  // Release only after all targets, including non-pending patch siblings, agree.
+  for (const c of candidates) pending.delete(c.pendingKey);
+  return verified ? candidates.length : undefined;
+}
+
+export function runPreToolUse(event:any,cwd:string,config:PluginConfig,ctx:HookContext={}):any {
+  const items=patchEvents(event);
+  const request:Preparation={candidates:[]};
+  for (const item of items) {
+    const refused=checkTarget(item,cwd,config,ctx,request);
+    if (refused) return refused;
+  }
+  const key=request.identity;
+  if (!key) return;
+  // A multi-file patch has one real identity. No after-call authority is saved
+  // until every target passes its own gate.
+  if (String(event.toolName).toLowerCase()==="read") {
+    const target=sourceTarget(event,cwd,config);
+    if (target && fs.existsSync(target.file)) {
+      const expected=crypto.createHash("sha256").update(fs.readFileSync(target.file)).digest("hex");
+      sourceAttempts.set(key,{path:target.rel,tool:"read",expected,scope:repoKey(target.repo),
+        window:readWindow(event.params||{})});
+    }
+    return;
+  }
+  try {
+    prepareMutation(key,event,items,cwd,config,request.candidates);
+  } catch {
+    rejected.projection++;
+    if (request.candidates.length) return block(config,"draft_unverified");
+  }
+}
+export function runAfterToolCall(event:any,cwd:string,config:PluginConfig,ctx:HookContext={},
+                                 debug?:(message:string)=>void):void {
+  expire();
+  const key=callKey(ctx,event);
+  if (!key) return;
+  const owner=identities.get(key);
+  if (!owner || owner.tainted || owner.sessionId!==(ctx.sessionId??event.sessionId) ||
+      owner.tool!==String(event.toolName||"").toLowerCase()) return;
+  if (owner.tool!=="read") {
+    const count=finishMutation(key,event,cwd,config);
+    if (count) debug?.("TMF verified "+owner.tool+" receipt and postimages; cleared "+count+" pending target(s).");
+    return;
+  }
+  const attempt=sourceAttempts.get(key); sourceAttempts.delete(key);
+  const target=attempt && sourceTarget(event,cwd,config);
+  if (attempt && target) recordSource(key,event,config,target,attempt);
+  finishRead(key,event,cwd,config);
 }
 export function cleanupSession(event:any,ctx:HookContext={}):void {
   // session_end supplies a key and a UUID, not interchangeable aliases.
@@ -698,12 +741,11 @@ export function cleanupSession(event:any,ctx:HookContext={}):void {
   currentTasks.delete(session);
   for(const [id,entry] of sourcePages) if(entry.session===session) sourcePages.delete(id);
   for(const id of sourceAttempts.keys()) if(JSON.parse(id)[0]===session) sourceAttempts.delete(id);
-  const removed=new Set<string>();
-  for(const [key,value] of pending) if(value.cleanupKey===session) { pending.delete(key); removed.add(key); }
+  for(const [key,value] of pending) if(value.cleanupKey===session) pending.delete(key);
   expire(); // Discard read candidates for every removed target.
-  for(const [key,value] of mutations) if(removed.has(value.pendingKey)) mutations.delete(key);
+  for(const key of mutations.keys()) if(JSON.parse(key)[0]===session) mutations.delete(key);
 }
-export function debugState():any { expire(); return {pending:pending.size,reads:reads.size,mutations:mutations.size}; }
+export function debugState():any { expire(); return {pending:pending.size,reads:reads.size,mutations:[...mutations.values()].filter(b=>b.candidates.length).length}; }
 /** Clear transient state only. Never reopen a previously seen receipt tuple. */
 export function resetState():void { pending.clear(); reads.clear(); mutations.clear(); sourceAttempts.clear(); sourcePages.clear(); currentTasks.clear(); }
 export function debugReceiptIdentityState():any { return {size:identities.size,capacity:RECEIPT_IDENTITY_CAPACITY}; }
@@ -719,7 +761,8 @@ const plugin={id:"tmf-reflex",register(api:any){
   const cwd=(()=>{try{return api.runtime.agent.resolveAgentWorkspaceDir(api.config)||process.cwd()}catch{return process.cwd()}})();
   api.on("before_prompt_build",async(event:any,ctx:any)=>{const session=sessionIdentity(ctx,event);if(session && typeof event.currentUserMessage==="string")currentTasks.set(session,event.currentUserMessage);});
   api.on("before_tool_call",async(event:any,ctx:any)=>runPreToolUse(event,cwd,config,ctx));
-  api.on("after_tool_call",async(event:any,ctx:any)=>runAfterToolCall(event,cwd,config,ctx));
+  api.on("after_tool_call",async(event:any,ctx:any)=>
+    runAfterToolCall(event,cwd,config,ctx,message=>api.logger?.debug?.(message)));
   api.on("session_start",async(event:any)=>{for(const repo of config.repos||[]){const injection=runSessionStart(repo,config);if(injection)await api.session.workflow.enqueueNextTurnInjection({text:injection,placement:"prepend_context",metadata:{kind:"tmf_session_start_calibration"}})}});
   api.on("session_end",async(event:any,ctx:any)=>cleanupSession(event,ctx));
 }};

@@ -30,6 +30,43 @@ jobs:
       - name: Self-dogfood validation
         run: tmf validate --repo . --self
 
+  openclaw-receipts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      LANG: C.UTF-8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24.21.0"
+      - name: Install plugin and test dependencies
+        run: |
+          python -m pip install -e ".[java]"
+          npm ci --prefix integrations/reflex/openclaw-plugin --ignore-scripts
+      - name: Typecheck and offline regressions
+        working-directory: integrations/reflex/openclaw-plugin
+        run: |
+          npm run typecheck
+          npm test
+          node demo.cjs
+      - name: Run real file tools and hook dispatch (no model or Gateway)
+        working-directory: integrations/reflex/openclaw-plugin
+        run: |
+          npm install --prefix "$RUNNER_TEMP/tmf-host" --ignore-scripts --no-audit --no-fund --no-save openclaw@2026.12.17
+          TMF_OPENCLAW_ROOT="$RUNNER_TEMP/tmf-host/node_modules/openclaw" npm run test:host
+
   successor-offline:
     runs-on: ubuntu-latest
     timeout-minutes: 15

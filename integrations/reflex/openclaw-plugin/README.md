@@ -14,7 +14,7 @@ npm ci --ignore-scripts
 node demo.cjs
 ```
 
-[The demo](demo.cjs) creates a temporary Git repository. Two scripted sessions call the real before and after callbacks. Look for `need_read`, `stale_retry` and then `ALLOWED`. Both refusals must leave the target absent. The demo needs no API credentials, model or gateway. It does not change your OpenClaw configuration.
+[The demo](demo.cjs) creates a temporary Git repository. Two scripted sessions call the real before and after callbacks with simulated tool results. Look for `need_read`, `stale_retry`, `ALLOWED` and then `CONFIRMED`. Both refusals must leave the target absent. The demo checks the revised file and pending state separately. It needs no API credentials, model or gateway. It does not change your OpenClaw configuration.
 
 ## Run the full plugin tests
 
@@ -30,7 +30,19 @@ npm run typecheck
 node --test --test-concurrency=1 tests/*.test.cjs
 ```
 
-If you set `PYTHON` explicitly, point it at that environment's interpreter. A missing `tree_sitter` module means the interpreter running the test cannot import the Java parser. These tests use local fixtures. Verify host delivery separately.
+If you set `PYTHON` explicitly, point it at that environment's interpreter. A missing `tree_sitter` module means the interpreter running the test cannot import the Java parser.
+
+### Test the published host's tools
+
+The separate CI contract suite runs the real coding tools, before-call wrapper, hook registry and after-call dispatcher from **OpenClaw 2026.12.17**. It exercises relative and absolute targets, Unicode, pages, two sessions, a second upstream change and multi-file edits. It also runs Python and compiles and runs Java examples. Use the prerequisites above and a UTF-8 locale (including for JDK 17). It does not call a model, start a Gateway or install a plugin into your profile. From the plugin directory after the steps above:
+
+```sh
+host_tmp=$(mktemp -d)
+npm install --prefix "$host_tmp" --ignore-scripts --no-audit --no-fund --no-save openclaw@2026.12.17
+TMF_OPENCLAW_ROOT="$host_tmp/node_modules/openclaw" npm run test:host
+```
+
+These tests use private modules specific to that published build. Check the raw tool results and update the pinned test harness deliberately when changing hosts. A missing or incompatible host fails the suite rather than falling back to invented receipts. Verify actual Gateway activation separately.
 
 ## Link a checkout
 
@@ -61,7 +73,7 @@ The default state directory is `<repoRoot>/.tmf`. To store state elsewhere, spec
 
 ## What the plugin can see
 
-The plugin examines tool arguments, returned text and local files. A TypeScript or JavaScript read must cover the whole file, possibly in verified pages at the same version, to record its fingerprint. This check uses a session and file digest. Even a change to a comment can change the fingerprint.
+The plugin examines tool arguments, returned text and local files. A TypeScript or JavaScript read must cover the whole file, possibly in verified pages at the same version, to record its fingerprint. This check uses a session and file digest. Even a change to a comment can change the fingerprint. A comment-only change, an unrelated export in that file, or a behavior-preserving rewrite can stop a correct draft, and rereading alone does not permit resubmitting that identical draft. This preview is not recommended as a default hard stop for all projects.
 
 If the host permits `before_prompt_build` and provides `currentUserMessage`, the plugin also keeps the latest message in memory for that session. It can pass the text to a local Python helper for Java framework checks when `TMF_JAVA_CLASSPATH` is set. Some Java dependencies may go unrecognized without that context. The scripted TypeScript demo needs no conversation access. Review the [host's hook permissions](https://docs.openclaw.ai/plugins/hooks) before making any changes to them.
 
@@ -72,7 +84,16 @@ If the host permits `before_prompt_build` and provides `currentUserMessage`, the
 - **`stale_retry`** — the projected file still matches a blocked draft. Switching from edit to patch or changing the replacement range can leave the result identical. Check the changed behavior and revise the affected code.
 - **`unchanged_java_use`** — the tracked Java use has not changed. A change to unrelated lines need not clear the block.
 
-An allowed draft can still be wrong. Run the project's tests.
+A revised proposal deferred solely because the **same** script read is still outstanding does not replace the original blocked draft. A newly detected stale dependency creates another protected draft. After the reads, the original blocked contents remain ineligible even through another tool. An allowed revision can still be wrong. Run the project's tests.
+
+## What confirms recovery
+
+- **Read**: the source bytes must match the before-call version. The native `kind: "text"` body must match the delivered text and the exact requested slice (native CRLF presentation is normalized to LF). Only explicit complete line pages with matching text, continuation, byte and line counts and known totals count toward coverage. Cursor fragments, adaptive clipping, unknown details and failed calls do not count. Plain text adapters retain their exact-slice contract.
+- **Write/Edit**: check the invocation, request, reported target, positive result, projected output and current file. The built-in Write reports UTF-8 byte length. A workspace-only tool may report the absolute path of the requested relative target. A changed dependency during the call prevents confirmation.
+- **Patch**: a single identity covers all operations. The native summary, displayed operations and every planned file (including removals) must agree before releasing pending targets. Partial results and unrelated successes do not count. All targets must be in one unambiguous checkout.
+- **Diagnostics**: at debug level, a verified recovery logs only the tool and number of cleared targets. The process-local `debugReceiptRejections()` counters identify unsupported pages, projections, receipts, postimages and upstream drift. They are not a complete event log. No file bodies are included. A pending entry alone does not prove all later writes will be blocked.
+
+The older bare Edit acknowledgement without a session UUID, native Read metadata or native Edit details is a weaker compatibility path for legacy adapters. It never substitutes for disk evidence in script or Java recovery or in source observation. Use the native contract for validation.
 
 ## Coverage and limits
 
@@ -82,6 +103,8 @@ An allowed draft can still be wrong. Run the project's tests.
 | Python | The file gate uses warmed claims. The plugin can also track supported receivers and cross-file calls. Do not rely on it for implicit language behavior. |
 | Java | Use the Python `[java]` extra, a JDK and an explicit `TMF_JAVA_CLASSPATH` for classpath-backed observations. The file gate and cross-file attribution have different requirements. |
 | Other inputs | Computed imports, unknown paths, shell writes, configuration data and tools outside these hooks may escape detection. Missing data or checks can result in no block. |
+
+For an already recorded Java dependency, a successful peer write can refresh the shared claims. That refresh does not count as this session reading the new source. The OpenClaw adapter checks the same reader, repository, byte digest and declaration coverage before trusting a refresh. A page containing only a sibling method is insufficient. Verified pages are process-local, not a durable agent knowledge store. This does not add coverage for unrecorded Java calls.
 
 Use the Python interpreter that the plugin will run. For Java, install the extra from the checkout root with `python3 -m pip install -e ".[java]"` in the intended virtual environment. For Python or Java file checks, warm the target project with `python3 -m tmf.cli warm --repo /absolute/path/to/task-repo`. The local TypeScript demo does not require an index.
 

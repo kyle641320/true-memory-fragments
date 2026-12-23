@@ -530,7 +530,8 @@ def check_hook(hook_input: dict) -> None:
 
     if suffix == '.java' and tool_name in {'edit', 'write', 'apply_patch'}:
         from java_observation import check as check_java_dependencies
-        items = check_java_dependencies(Path(repo_root), state_root, rel_path, tool_name, tool_input, cwd=cwd)
+        items = check_java_dependencies(Path(repo_root), state_root, rel_path, tool_name, tool_input,
+                                        cwd=cwd, verified_reads=hook_input.get('java_verified_reads'))
         if items:
             emit_block(collision_payload(repo_root, state_root, rel_path, tool_name, tool_input, items,
                                          'stale_java_dependency'), 'A previously observed Java dependency changed.')

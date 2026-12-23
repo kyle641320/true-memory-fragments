@@ -34,8 +34,15 @@ function inRepo(root, file) {
   if (fs.realpathSync(ancestor) !== ancestor) throw new Error('Aliased path');
   return file;
 }
-function patchResult(params, root, cwd, target) {
+function patchResult(params, root, cwd) {
   const virtual = new Map();
+  const changed = new Set();
+  const summary = {added:[],modified:[],deleted:[]};
+  const note = (kind,file) => {
+    changed.add(file);
+    const name = path.relative(cwd,file).split(path.sep).join('/');
+    if (!summary[kind].includes(name)) summary[kind].push(name);
+  };
   const read = file => virtual.has(file) ? virtual.get(file) : regularText(file);
   const resolve = name => inRepo(root, path.resolve(cwd,name));
   for (const h of parsePatchText(patchBody(params)).hunks) {
@@ -43,9 +50,11 @@ function patchResult(params, root, cwd, target) {
     if (h.kind === 'add') {
       if (before !== null) throw new Error('Add target exists');
       virtual.set(file,h.contents);
+      note('added',file);
     } else if (h.kind === 'delete') {
       if (before === null) throw new Error('Delete target missing');
       virtual.set(file,null);
+      note('deleted',file);
     } else {
       if (before === null) throw new Error('Update target missing');
       const after = applyChunks(before,h.chunks,file);
@@ -53,17 +62,27 @@ function patchResult(params, root, cwd, target) {
       if (destination !== file) {
         if (read(destination) !== null) throw new Error('Move target exists');
         virtual.set(file,null); virtual.set(destination,after);
-      } else virtual.set(file,normalizeUpdateComparison(before) === normalizeUpdateComparison(after) ? before : after);
+        changed.add(file);
+        note('modified',destination);
+      } else if (normalizeUpdateComparison(before) === normalizeUpdateComparison(after)) {
+        virtual.set(file,before);
+      } else {
+        virtual.set(file,after);
+        note('modified',file);
+      }
     }
   }
-  if (!virtual.has(target)) throw new Error('Target missing from patch');
-  return virtual.get(target);
+  return {virtual,summary,changed};
 }
 // Compare only the bytes that this action would leave at this collision's target.
 // A missing file is distinct from a zero-byte file. Unknown projections do not authorize a retry.
 export function projectedContent(tool, params, root, cwd, file) {
   const target = inRepo(root, path.resolve(file));
-  if (tool === 'apply_patch') return patchResult(params, root, cwd, target);
+  if (tool === 'apply_patch') {
+    const {virtual} = patchResult(params, root, cwd);
+    if (!virtual.has(target)) throw new Error('Target missing from patch');
+    return virtual.get(target);
+  }
   if (tool === 'edit') {
     const before = regularText(target);
     if (before === null) throw new Error('Edit target missing');
@@ -72,9 +91,37 @@ export function projectedContent(tool, params, root, cwd, file) {
   if (tool === 'write' && typeof params.content === 'string') return params.content;
   throw new Error('Unsupported mutation');
 }
+const digest = content => content === null ? 'absent' : createHash('sha256').update(content).digest('hex');
+
 export function projectedDraft(tool, params, root, cwd, file) {
   try {
-    const result = projectedContent(tool, params, root, cwd, file);
-    return result === null ? 'absent' : createHash('sha256').update(result,'utf8').digest('hex');
+    return digest(projectedContent(tool, params, root, cwd, file));
   } catch { return undefined; }
+}
+
+// Plan once before execution. Never re-apply a patch to an already edited file,
+// nor infer the complete set of expected targets from its after-call summary.
+export function mutationPlan(tool, params, root, cwd, file) {
+  if (tool === 'apply_patch') {
+    const {virtual,summary,changed} = patchResult(params, root, cwd);
+    const expected = new Map([...virtual].map(([name,content]) => [name,digest(content)]));
+    return {expected,summary,changed};
+  }
+  const content = projectedContent(tool,params,root,cwd,file);
+  const expected = new Map([[file,digest(content)]]);
+  if (tool === 'edit') return {expected,editCount:textEdits(params).length};
+  return {expected,created:!fs.existsSync(file)};
+}
+
+export function matchesPostimages(root, expected) {
+  try {
+    for (const [file,hash] of expected) {
+      inRepo(root,file);
+      const info = fs.lstatSync(file,{throwIfNoEntry:false});
+      if (hash === 'absent') {
+        if (info) return false;
+      } else if (!info?.isFile() || digest(fs.readFileSync(file)) !== hash) return false;
+    }
+    return expected.size > 0;
+  } catch { return false; }
 }

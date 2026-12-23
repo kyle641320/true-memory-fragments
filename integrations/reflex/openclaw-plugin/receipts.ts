@@ -1,0 +1,140 @@
+/** Recognized file-tool results only. The hook binds identity and file version. */
+import * as path from "node:path";
+import type {MutationPlan} from "./postimage.mjs";
+
+const MAX_LINES = 2000;
+const MAX_BYTES = 51200;
+
+function record(value:any):boolean {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function only(value:any, keys:string[]):boolean {
+  return record(value) && Object.keys(value).every(key=>keys.includes(key));
+}
+
+export function receiptText(result:any):string|undefined {
+  if (!only(result,["content","details","error","isError","status","ok"]) ||
+      result.error != null || result.status !== undefined ||
+      (result.isError !== undefined && result.isError !== false) ||
+      (result.ok !== undefined && result.ok !== true) ||
+      !Array.isArray(result.content) || result.content.length !== 1) return;
+  const part=result.content[0];
+  if (only(part,["type","text"]) && part.type==="text" && typeof part.text==="string") return part.text;
+}
+
+export function paginationInt(value:unknown, fallback:number|null):number|null {
+  if (value==null) return fallback;
+  if (typeof value==="string" && /^\d+$/.test(value.trim())) value=Number(value);
+  return typeof value==="number" && Number.isSafeInteger(value) ? value : null;
+}
+
+export function readWindow(params:Record<string,unknown>):string|undefined {
+  const start=paginationInt(params.offset,1), limit=paginationInt(params.limit,MAX_LINES);
+  if (start===null || limit===null || start<1 || limit<1 || paginationInt(params.cursor,0)!==0) return;
+  return JSON.stringify([start,params.limit==null ? null : limit]);
+}
+
+// A user-requested line page has a "truncated" marker too. Credit only an
+// explicit, fully delivered limit with known EOF. No cursor, adaptive cap,
+// partially visible line, unknown total, or inferred coverage from the footer.
+function exactLinePage(details:any, text:string, body:string, start:number, end:number, total:number):boolean {
+  if (!only(details,["kind","content","continuation","truncation"]) ||
+      details.kind!=="truncated" || details.content!==body) return false;
+  const next=details.continuation, meta=details.truncation;
+  const count=end-start+1, bytes=Buffer.byteLength(body), remaining=total-end;
+  const notice="\n\n["+remaining+" more line"+(remaining===1?"":"s")+" in file. Use offset="+(end+1)+" to continue.]";
+  return text===body+notice && only(next,["kind","offset","limit"]) &&
+    next.kind==="line" && next.offset===end+1 && next.limit===count &&
+    only(meta,["truncated","truncatedBy","totalLines","totalBytes","outputLines","outputBytes",
+      "lastLinePartial","firstLineExceedsLimit","maxLines","maxBytes"]) &&
+    meta.truncated===true && meta.truncatedBy==="lines" &&
+    meta.lastLinePartial===false && meta.firstLineExceedsLimit===false &&
+    meta.maxLines===count && meta.totalLines===total && meta.outputLines===count &&
+    // OpenClaw 2026.12.17's completeSelectedPage reports the bytes of this selection.
+    meta.outputBytes===bytes && meta.totalBytes===bytes && Number.isSafeInteger(meta.maxBytes) &&
+    Buffer.byteLength(text)<=meta.maxBytes && meta.maxBytes<=MAX_BYTES;
+}
+
+export function verifiedPage(result:any, params:Record<string,unknown>, source:string,
+                             requireLegacyFooter=false):[number,number]|undefined {
+  const text=receiptText(result);
+  if (text===undefined || !readWindow(params)) return;
+  const start=paginationInt(params.offset,1)!, limit=paginationInt(params.limit,MAX_LINES)!;
+  const details=result.details;
+  if (details==null || only(details,[])) {
+    // Preserve existing plain-text adapters, including their trailing empty
+    // element and older plural footer. Do not strip metadata from native pages.
+    const lines=source.split("\n"), end=Math.min(lines.length,start-1+limit);
+    if (start>end || end-start+1>MAX_LINES) return;
+    const body=lines.slice(start-1,end).join("\n");
+    if (Buffer.byteLength(body)>MAX_BYTES) return;
+    const suffix="\n\n["+(lines.length-end)+" more lines in file. Use offset="+(end+1)+" to continue.]";
+    if (text===body && (!requireLegacyFooter || end===lines.length)) return [start,end];
+    if (end<lines.length && text===body+suffix) return [start,end];
+    return;
+  }
+
+  // The native reader presents CRLF as LF and retains the final newline on
+  // the last page. The hook still checks the digest of the original bytes.
+  const normalized=source.replaceAll("\r\n","\n"), lines=normalized.split("\n");
+  const total=lines.length-Number(normalized.endsWith("\n"));
+  const end=Math.min(total,start-1+limit);
+  if (start>end || end-start+1>MAX_LINES || Buffer.byteLength(text)>MAX_BYTES) return;
+  const body=lines.slice(start-1,end===total ? lines.length : end).join("\n");
+  if (end===total) {
+    if (only(details,["kind","content"]) && details.kind==="text" &&
+        details.content===body && text===body) return [start,end];
+  } else if (params.limit!=null && exactLinePage(details,text,body,start,end,total)) return [start,end];
+}
+
+function positiveChange(details:any, created?:boolean):boolean {
+  const allowed=["changed","diff","firstChangedLine"];
+  if (created!==undefined) allowed.push("created");
+  return only(details,allowed) && details.changed===true && details.created===created &&
+    (details.diff===undefined || typeof details.diff==="string") &&
+    (details.firstChangedLine===undefined ||
+      (Number.isSafeInteger(details.firstChangedLine) && details.firstChangedLine>0));
+}
+
+function patchReceipt(text:string, details:any, plan:MutationPlan, root:string):boolean {
+  const expected=plan.summary;
+  if (!expected) return false;
+  if (details===undefined) {
+    const names=[...plan.expected.keys()].map(f=>path.relative(root,f).split(path.sep).join("/"));
+    return text==="Successfully updated "+names.join(", ");
+  }
+  if (!only(details,["summary"]) || !only(details.summary,["added","modified","deleted"])) return false;
+  const lines=["Success. Updated the following files:"];
+  for (const [kind,op] of [["added","A"],["modified","M"],["deleted","D"]] as const) {
+    const names=details.summary[kind];
+    if (!Array.isArray(names) || names.length!==expected[kind].length) return false;
+    for (const [i,name] of expected[kind].entries()) {
+      if (names[i]!==name || /[\r\n]/.test(name)) return false;
+      lines.push(op+" "+name);
+    }
+  }
+  return lines.length>1 && text===lines.join("\n");
+}
+
+// Keep receipt recognition separate from validating the planned bytes. Native
+// Write counts UTF-8 bytes; workspace-only wrappers can report an absolute path.
+export function mutationReceipt(tool:string, params:any, result:any, root:string,
+                                plan:MutationPlan):"matched"|"legacy-edit"|undefined {
+  const text=receiptText(result);
+  if (text===undefined) return;
+  const details=result.details;
+  if (tool==="apply_patch") return patchReceipt(text,details,plan,root) ? "matched" : undefined;
+  const name=params.path ?? params.file_path, file=plan.expected.keys().next().value;
+  if (!file || typeof name!=="string" || !name || /[\r\n]/.test(name)) return;
+  const paths=details===undefined ? [name] : [name,file];
+  if (details!==undefined && !positiveChange(details,plan.created)) return;
+  if (tool==="write" && typeof params.content==="string") {
+    const bytes=Buffer.byteLength(params.content,"utf8");
+    if (paths.some(p=>text==="Successfully wrote "+bytes+" bytes to "+p)) return "matched";
+  }
+  if (tool==="edit" && plan.editCount &&
+      paths.some(p=>text==="Successfully replaced "+plan.editCount+" block(s) in "+p+".")) {
+    return details===undefined ? "legacy-edit" : "matched";
+  }
+}

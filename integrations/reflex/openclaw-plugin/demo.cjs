@@ -21,9 +21,12 @@ function call(sessionKey, toolName, params) {
   if (decision?.block) return decision.blockReason;
   assert.ok(!decision?.requireApproval);
   const target = path.join(repoRoot, params.path);
+  const created = !fs.existsSync(target);
   if (toolName === 'write') fs.writeFileSync(target, params.content);
-  const text = toolName === 'read' ? fs.readFileSync(target, 'utf8') : 'OK';
-  const result = { content: [{ type: 'text', text }] };
+  const text = toolName === 'read' ? fs.readFileSync(target, 'utf8')
+    : 'Successfully wrote ' + Buffer.byteLength(params.content) + ' bytes to ' + target;
+  const details = toolName === 'read' ? {kind:'text',content:text} : {changed:true,created};
+  const result = { content: [{ type: 'text', text }], details };
   tmf.runAfterToolCall({ ...event, result }, repoRoot, config, ctx);
   return null;
 }
@@ -54,7 +57,9 @@ try {
   const revised = draft.replace('dollars = price;', 'dollars = price / 100;');
   assert.equal(write(revised), null);
   assert.equal(fs.readFileSync(cart, 'utf8'), revised);
+  assert.deepEqual(tmf.debugState(), {pending:0,reads:0,mutations:0});
   console.log('A  ALLOWED      revised cart.ts writes dollars = price / 100');
+  console.log('A  CONFIRMED    paired receipt and file contents agree; no pending recovery');
 } finally {
   fs.rmSync(temp, { recursive: true, force: true });
 }
