@@ -3,6 +3,8 @@
   "name": "TMF Consistency Reflex",
   "description": "Hard-block stale code actions using TMF function freshness",
   "activation": {"onStartup": true},
+  "contracts": {"tools": ["tmf_keep"]},
+  "toolMetadata": {"tmf_keep": {"loading": "always"}},
   "configSchema": {
     "type": "object",
     "properties": {

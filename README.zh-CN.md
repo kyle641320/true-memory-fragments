@@ -19,7 +19,9 @@ A  拦截    重读后原样提交，写出的文件仍然一样
 A  放行    修改计算方式，写入 dollars = price / 100
 ```
 
-以上是 OpenClaw 插件的脚本演示。TMF 能发现依赖发生变化，具体该怎么换算仍由 Agent 判断。
+以上是未显式选择保留原稿时的脚本演示。TMF 能发现依赖发生变化，具体该怎么换算仍由 Agent 判断。
+
+**当前源码（rc8 之后）**：若依赖只改了注释，Agent 重读后认为无需修改，可调用 [`tmf_keep`](integrations/reflex/openclaw-plugin/README.md#keep-the-draft-after-a-dependency-change-source-checkout-after-rc8)，只传提醒里的 `notice` 编号，然后原样提交。不要求理由。信号本身不写文件，写入成功并核实后才更新提交凭证。再次变化会重新提醒。
 
 ## 真实模型被拦住以后，最后改对了吗？
 

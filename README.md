@@ -23,7 +23,9 @@ A  BLOCKED      same draft after reread (stale_retry)
 A  ALLOWED      revised cart.ts writes dollars = price / 100
 ```
 
-That trace comes from the [scripted OpenClaw demo](integrations/reflex/openclaw-plugin/demo.cjs). The plugin checks source changes and retries. The agent still has to work out the conversion.
+That [scripted OpenClaw demo](integrations/reflex/openclaw-plugin/demo.cjs) retries without an explicit choice. The agent still has to work out the conversion.
+
+**Source checkout after rc8:** If the dependency only changed a comment, the agent can reread it, call [`tmf_keep`](integrations/reflex/openclaw-plugin/README.md#keep-the-draft-after-a-dependency-change-source-checkout-after-rc8) with the notice ID, and submit the same draft. No justification required. The choice does not write files or silence future changes.
 
 <a id="validated-so-far"></a>
 ## What happened with real agents using the OpenClaw plugin?

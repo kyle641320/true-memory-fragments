@@ -79,7 +79,7 @@ The plugin examines tool arguments, returned text and local files. A TypeScript 
 
 A matching successful receipt and verified disk contents for the entire operation advance only the writer's existing baseline. An acknowledged deletion or move retires the writer's old path. Partial reads and writing an unobserved file do not create a whole-file read. This is a before/after check, not a lock against concurrent filesystem changes during a tool call.
 
-**Imports are checked separately.** A comment-only change, unrelated export or behavior-preserving rewrite in an imported file can still stop a correct proposal. The existing dependency recovery rule below can reject the identical draft even after a reread. This preview is not recommended as a default hard stop for all projects.
+**Imports are checked separately.** A comment-only change, unrelated export or behavior-preserving rewrite in an imported file can still stop a correct proposal. Rereading alone does not select the old draft. In this checkout, the agent can keep it explicitly (see below). This preview is not recommended as a default hard stop for all projects.
 
 If the host permits `before_prompt_build` and provides `currentUserMessage`, the plugin also keeps the latest message in memory for that session. It can pass the text to a local Python helper for Java framework checks when `TMF_JAVA_CLASSPATH` is set. Some Java dependencies may go unrecognized without that context. The scripted TypeScript demo needs no conversation access. Review the [host's hook permissions](https://docs.openclaw.ai/plugins/hooks) before making any changes to them.
 
@@ -87,10 +87,20 @@ If the host permits `before_prompt_build` and provides `currentUserMessage`, the
 
 - **`need_read`** — use the same agent session to read the named current source. Include the requested lines, or read the whole file when there is no reliable anchor. A request alone is insufficient. The matching successful tool result must contain verifiable source text.
 - **`need_warm`** — a file-level claim may need a [local refresh](../README.md). Follow the returned path and verify the refreshed source before trying the edit again.
-- **`stale_retry`** — the projected file still matches a blocked draft. Switching from edit to patch or changing the replacement range can leave the result identical. Check the changed behavior and revise the affected code.
-- **`unchanged_java_use`** — the tracked Java use has not changed. A change to unrelated lines need not clear the block.
+- **`stale_retry`** — the projected file still matches a blocked draft. Revise, explicitly keep it, or stop.
+- **`unchanged_java_use`** — the proposal still uses the changed Java dependency. Decide whether to change or keep this use.
 
-For a dependency collision, a revised proposal deferred solely because the **same** script read is still outstanding does not replace the original blocked draft. A newly detected stale dependency creates another protected draft. After the reads, the original blocked contents remain ineligible even through another tool. An allowed revision can still be wrong. Run the project's tests.
+### Keep the draft after a dependency change (source checkout after rc8)
+
+For example, the price module changed only a comment. You read the changed source and decide your original edit is still appropriate:
+
+1. In the same session, use Read to cover the requested current source. Reading is not a decision.
+2. Call `tmf_keep` with just `{"notice":"<ID from the TMF response>"}`. You can use the first notice; no extra failed write or explanation is required.
+3. On acceptance, resubmit the draft. The signal itself **does not write**. Only a verified successful receipt matching the files on disk confirms the submission.
+
+The choice covers one attempt with that resulting file content, in that session and checkout. Another pending target in a patch needs its own decision. A new change, an expired notice or a failed attempt is not covered. No permanent exemption or separate decision history is created. The host may include tool calls in its normal conversation history. Use the latest notice if asked again.
+
+This tool is for OpenClaw block mode. Check that the agent can see `tmf_keep` (include it in any explicit tool allowlist). Hosts without the tool retain the existing retry rule. It does not override approval mode, missing sources, or unverified reads. A change to just the JS/TS target still follows the target-first rule above. TMF signals a change, not whether the decision is correct.
 
 ## What confirms recovery
 

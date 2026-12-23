@@ -22,9 +22,14 @@ export interface PluginConfig { enabled?: boolean; mode?: "block"|"approval"; py
 interface HookContext { agentId?: string; sessionKey?: string; sessionId?: string; runId?: string; toolCallId?: string; }
 interface StalePath { path: string; implicit?: PythonEdge & {current:string|null}; qualname?: string; current_source_blob: string|null; anchor?: {line_start?: number|null; line_end?: number|null; reliable?: boolean}; }
 interface Collision { schema_version: string; collision_id: string; canonical_repo_root: string; canonical_state_root: string; blocked_action_fingerprint: string; blocked_tool: string; blocked_target_path: string; stale_paths: StalePath[]; java_uses?: string[][]; recovery_commands?: string[]; reason?: string; session_identity?: string; run_identity?: string|null; }
-interface Pending { generation: symbol; ttlMs: number; collision: Collision; session: string; cleanupKey?: string; repoKey: string; createdAt: number; expiresAt: number; notices: number; observed: Set<string>; pages: Map<string, [number, number][]>; blockedDrafts:Set<string>; sourceChanged: boolean; nativeRead?: boolean; }
+interface KeepChoice {
+  notice:string; generation:symbol; draft:string; base:string; accepted:boolean;
+}
+// Only advertise a choice on hosts that registered the agent tool.
+const keepEnabled = new WeakSet<PluginConfig>();
+interface Pending { keep?:KeepChoice; generation: symbol; ttlMs: number; collision: Collision; session: string; cleanupKey?: string; repoKey: string; createdAt: number; expiresAt: number; notices: number; observed: Set<string>; pages: Map<string, [number, number][]>; blockedDrafts:Set<string>; sourceChanged: boolean; nativeRead?: boolean; }
 interface ReadCandidate { pendingKey: string; generation: symbol; paths: string[]; blobs: Map<string,string>; params: Record<string,unknown>; file: string; }
-interface MutationCandidate { pendingKey: string; generation: symbol; file: string; draft: string; }
+interface MutationCandidate { keep?:KeepChoice; pendingKey: string; generation: symbol; file: string; draft: string; }
 interface Preparation { identity: string; candidates: MutationCandidate[]; }
 interface RoutedTarget {event:any;file:string;repo:RepoConfig;}
 interface MutationBatch {
@@ -170,6 +175,58 @@ function checkSource(event:any,cwd:string,config:PluginConfig,repo:RepoConfig,se
     return {status:proc.status,decision:{decision:"engine_error"}};
   return {status:proc.status,decision};
 }
+// An explicit choice, not a write receipt. Only the current pending collision
+// holds this state. No argument can supply the caller's identity or a reason.
+function keepBase(file:string):string|undefined {
+  try {
+    const stat=fs.lstatSync(file,{throwIfNoEntry:false});
+    if (canonicalPath(file)!==file) return;
+    if (!stat) return "absent";
+    if (stat.isFile()) return blobSha(file) ?? undefined;
+  } catch { /* no reliable base */ }
+}
+
+function offerKeep(config:PluginConfig,value:Pending,file:string,draft:string|undefined):void {
+  if (!keepEnabled.has(config) || !draft) return;
+  const base=keepBase(file);
+  const old=value.keep;
+  if (base===undefined) { delete value.keep; return; }
+  if (old && old.generation===value.generation && old.draft===draft && old.base===base) return;
+  value.keep={notice:crypto.randomUUID(),generation:value.generation,draft,base,accepted:false};
+}
+
+function keepTool(config:PluginConfig,ctx:HookContext) {
+  const session=ctx.sessionKey || ctx.sessionId;
+  if (!session || !session.trim() || session.length>MAX_IDENTITY_LENGTH) return null;
+  return {
+    name:"tmf_keep", label:"Keep my draft",
+    description:"After reading a TMF change, explicitly keep the indicated draft once. Does not write. Resubmit the draft yourself.",
+    parameters:{type:"object",properties:{notice:{type:"string"}},required:["notice"],additionalProperties:false},
+    async execute(_id:string,args:{notice:string}) {
+      expire();
+      const reply=(accepted:boolean,text:string)=>({content:[{type:"text",text}],details:{accepted}});
+      for (const value of pending.values()) {
+        const choice=value.keep;
+        if (!choice || choice.notice!==args?.notice || choice.generation!==value.generation ||
+            value.session!==session || choice.accepted) continue;
+        const {canonical_repo_root,blocked_target_path,stale_paths}=value.collision;
+        const file=path.join(canonical_repo_root,blocked_target_path);
+        const repo=route(file,config.repos||[]);
+        if (!repo || repoKey(repo)!==value.repoKey) continue;
+        if (sameRequiredBlobs(value)!=="same" || keepBase(file)!==choice.base) {
+          delete value.keep;
+          return reply(false,"Source or target changed. Check the current version and retry.");
+        }
+        if (value.sourceChanged || stale_paths.some(x=>!value.observed.has(x.path)))
+          return reply(false,"Read the indicated current source first, then decide.");
+        choice.accepted=true;
+        return reply(true,"Kept for one attempt. Nothing written yet; resubmit the draft.");
+      }
+      return reply(false,"No matching open notice in this session. Check the latest TMF response.");
+    }
+  };
+}
+
 function block(config:PluginConfig, code:string, pendingValue?:Pending): any {
   const n=pendingValue ? ++pendingValue.notices : 1;
   const paths=pendingValue?.collision.stale_paths.map(x=>`${x.path}${x.qualname?`::${x.qualname}`:""}`).join(", ")||"current source";
@@ -194,6 +251,14 @@ function block(config:PluginConfig, code:string, pendingValue?:Pending): any {
           (item.implicit?.resource ? " (selected data changed: "+item.implicit.resource+")" : "");
     });
     detail[code]="TMF [need_read]: Read the current source with the Read tool: "+descriptions.join(", ")+". Return the indicated lines, then submit a revised edit.";
+  }
+  const choice=pendingValue?.keep;
+  if (choice && choice.generation===pendingValue?.generation && keepEnabled.has(config) &&
+      ["need_warm","need_read","source_changed","stale_retry","unchanged_java_use"].includes(code)) {
+    if (code==="stale_retry") detail[code]="TMF [stale_retry]: This is the previously blocked draft.";
+    if (code==="unchanged_java_use") detail[code]="TMF [unchanged_java_use]: The changed dependency is still used.";
+    const hint=' After reading, revise or keep this draft with tmf_keep({"notice":"'+choice.notice+'"}), then retry.';
+    detail[code]=detail[code].replace(" Return the indicated lines, then submit a revised edit.","").slice(0,MAX_REASON-hint.length)+hint;
   }
   const reason=`${detail[code]||`TMF dual gate [${code}] blocked.`} (notice ${Math.min(n,3)}/3; repeated detail is bounded)`.slice(0,MAX_REASON);
   return config.mode==="approval"?{requireApproval:{reason}}:{block:true,blockReason:reason};
@@ -425,8 +490,16 @@ function checkTarget({event,file,repo}:RoutedTarget,cwd:string,config:PluginConf
   }
 
   if (active && dependencyMatch(active,toolName,file)) {
-    const state=sameRequiredBlobs(active); if(state==="missing") return block(config,"missing",active); if(state==="changed") { rearmSource(active); return block(config,"source_changed",active); }
-    if (active.sourceChanged) return block(config,"need_warm",active);
+    const state=sameRequiredBlobs(active);
+    if (state==="missing") return block(config,"missing",active);
+    if (state==="changed") rearmSource(active);
+    if (active.sourceChanged) {
+      if (keepEnabled.has(config)) {
+        const draft=projectedDraft(toolName,params,active.collision.canonical_repo_root,cwd,file);
+        if (draft && active.blockedDrafts.has(draft)) offerKeep(config,active,file,draft);
+      }
+      return block(config,state==="changed"?"source_changed":"need_warm",active);
+    }
     const check=checkSource(event,cwd,config,repo,session);
     if (check.status===2) {
       const incoming=check.decision as Collision;
@@ -442,7 +515,7 @@ function checkTarget({event,file,repo}:RoutedTarget,cwd:string,config:PluginConf
         // While waiting on the same script evidence, a need_read response
         // defers review; it is not a new collision against the revised text.
         // Preserve every actual collision draft (including a new dependency)
-        // across retries and tools. The original is still rejected after Read.
+        // across retries and tools. Read alone does not express a choice.
         if (script && !additional && toolName===previous.blocked_tool &&
             incoming.stale_paths.every(dep=>!active.observed.has(dep.path) &&
               previous.stale_paths.some(p=>p.path===dep.path && p.current_source_blob===dep.current_source_blob))) {
@@ -459,6 +532,7 @@ function checkTarget({event,file,repo}:RoutedTarget,cwd:string,config:PluginConf
       }
       const draft=projectedDraft(toolName,params,active.collision.canonical_repo_root,cwd,file);
       if (draft!==undefined) active.blockedDrafts.add(draft);
+      offerKeep(config,active,file,draft);
       return block(config,"need_warm",active);
     }
     if (check.status!==0 || check.decision?.decision!=="allow") return block(config,"engine_error",active);
@@ -467,12 +541,23 @@ function checkTarget({event,file,repo}:RoutedTarget,cwd:string,config:PluginConf
     const rel=path.relative(canonicalRepo(repo).repoRoot,file).split(path.sep).join("/");
     const draft=projectedDraft(toolName,params,active.collision.canonical_repo_root,cwd,file);
     if (draft===undefined) return block(config,"draft_unverified",active);
-    if (active.blockedDrafts.has(draft)) return block(config,"stale_retry",active);
+    const choice=active.keep;
+    const keep=keepEnabled.has(config) && choice?.accepted && choice.generation===active.generation && choice.draft===draft &&
+      choice.base===keepBase(file) ? choice : undefined;
+    if (!keep && active.blockedDrafts.has(draft)) {
+      offerKeep(config,active,file,draft);
+      return block(config,"stale_retry",active);
+    }
     const uses=active.collision.java_uses;
-    if (uses?.length) {
+    if (uses?.length && !keep) {
       try {
         const proof=observation(config,repo,{action:"retry_uses",path:rel,tool:toolName,args:params,cwd,expected:draft,uses});
         if (proof.retained===true) {
+          // With an explicit decision channel, the verified read still counts.
+          if (keepEnabled.has(config)) {
+            offerKeep(config,active,file,draft);
+            return block(config,"unchanged_java_use",active);
+          }
           // A retained use requires a new observation. Discard receipts already in flight, too.
           active.generation=Symbol("pending-generation");
           active.observed.clear();
@@ -483,7 +568,7 @@ function checkTarget({event,file,repo}:RoutedTarget,cwd:string,config:PluginConf
         if (proof.retained!==false) return block(config,"draft_unverified",active);
       } catch { return block(config,"draft_unverified",active); }
     }
-    request.candidates.push({pendingKey:key,generation:active.generation,file,draft});
+    request.candidates.push({pendingKey:key,generation:active.generation,file,draft,keep});
     return undefined;
   }
 
@@ -498,6 +583,7 @@ function checkTarget({event,file,repo}:RoutedTarget,cwd:string,config:PluginConf
     collision.session_identity=session; collision.run_identity=event.runId||ctx.runId||null;
     const draft=projectedDraft(toolName,params,collision.canonical_repo_root,cwd,file);
     const now=Date.now(), value:Pending={generation:Symbol("pending-generation"),ttlMs:config.pendingTtlMs||DEFAULT_TTL_MS,collision,session,cleanupKey:ctx.sessionKey ?? event.sessionKey,repoKey:repoKey(repo),createdAt:now,expiresAt:now+(config.pendingTtlMs||DEFAULT_TTL_MS),notices:0,observed:new Set(),pages:new Map(),blockedDrafts:new Set(draft===undefined?[]:[draft]),sourceChanged:false};
+    offerKeep(config,value,file,draft);
     pending.set(key,value);
     expire(); // a reused map slot must not retain the previous generation
 
@@ -633,7 +719,23 @@ function prepareMutation(key:string,event:any,items:any[],cwd:string,config:Plug
     const refused=checkScriptBase(config,target,path.relative(root,target),before);
     if (refused) return refused;
   }
-  mutations.set(key,{root,scope,plan,candidates,observations,fingerprint:actionFingerprint(tool,params,cwd)});
+  // No choice is spent when a sibling blocks the patch. Recheck the entire
+  // batch before consuming any choices, never restore them on a failed write.
+  for (const c of candidates) {
+    if (!c.keep) continue;
+    const active=pending.get(c.pendingKey);
+    if (!active || active.keep!==c.keep || active.generation!==c.generation ||
+        keepBase(c.file)!==c.keep.base || sameRequiredBlobs(active)!=="same") {
+      if (active) delete active.keep;
+      return block(config,"source_changed",active);
+    }
+  }
+  const fingerprint=actionFingerprint(tool,params,cwd);
+  for (const c of candidates) {
+    const active=pending.get(c.pendingKey);
+    if (active) delete active.keep;
+  }
+  mutations.set(key,{root,scope,plan,candidates,observations,fingerprint});
 }
 
 function finishMutation(key:string, event:any, cwd:string, config:PluginConfig):number|undefined {
@@ -657,7 +759,7 @@ function finishMutation(key:string, event:any, cwd:string, config:PluginConfig):
   // Never extend that weaker interface to native reads, scripts, Java, new
   // receipt formats, or source observations.
   const legacy=receipt==="legacy-edit" && identities.get(key)?.sessionId===undefined &&
-    candidates.length===1 && !isScript(candidates[0].file) && !candidates[0].file.endsWith(".java") &&
+    candidates.length===1 && !candidates[0].keep && !isScript(candidates[0].file) && !candidates[0].file.endsWith(".java") &&
     !pending.get(candidates[0].pendingKey)?.nativeRead && Array.isArray(params.edits);
   if (!verified && !legacy) { rejected.postimage++; return; }
   for (const c of candidates) {
@@ -807,9 +909,13 @@ export function runSessionStart(repo:RepoConfig,config:PluginConfig):string|unde
   if(proc.status!==0)return undefined; try{return JSON.parse(proc.stdout).injection||undefined}catch{return undefined}
 }
 const plugin={id:"tmf-reflex",register(api:any){
-  const config:PluginConfig=api.pluginConfig||{}; if(config.enabled===false)return;
+  const config:PluginConfig={...api.pluginConfig}; if(config.enabled===false)return;
   for(const repo of config.repos||[]) canonicalRepo(repo); // reject invalid configuration at registration
   const cwd=(()=>{try{return api.runtime.agent.resolveAgentWorkspaceDir(api.config)||process.cwd()}catch{return process.cwd()}})();
+  if (config.mode!=="approval" && typeof api.registerTool==="function" && config.repos?.length) {
+    api.registerTool((ctx:HookContext)=>keepTool(config,ctx),{name:"tmf_keep"});
+    keepEnabled.add(config);
+  }
   api.on("before_prompt_build",async(event:any,ctx:any)=>{const session=sessionIdentity(ctx,event);if(session && typeof event.currentUserMessage==="string")currentTasks.set(session,event.currentUserMessage);});
   api.on("before_tool_call",async(event:any,ctx:any)=>runPreToolUse(event,cwd,config,ctx));
   api.on("after_tool_call",async(event:any,ctx:any)=>
