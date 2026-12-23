@@ -34,7 +34,7 @@ function inRepo(root, file) {
   if (fs.realpathSync(ancestor) !== ancestor) throw new Error('Aliased path');
   return file;
 }
-function patchResult(params, root, cwd) {
+function patchResult(params, root, cwd, original = regularText) {
   const virtual = new Map();
   const changed = new Set();
   const summary = {added:[],modified:[],deleted:[]};
@@ -43,7 +43,7 @@ function patchResult(params, root, cwd) {
     const name = path.relative(cwd,file).split(path.sep).join('/');
     if (!summary[kind].includes(name)) summary[kind].push(name);
   };
-  const read = file => virtual.has(file) ? virtual.get(file) : regularText(file);
+  const read = file => virtual.has(file) ? virtual.get(file) : original(file);
   const resolve = name => inRepo(root, path.resolve(cwd,name));
   for (const h of parsePatchText(patchBody(params)).hunks) {
     const file = resolve(h.path), before = read(file);
@@ -76,15 +76,15 @@ function patchResult(params, root, cwd) {
 }
 // Compare only the bytes that this action would leave at this collision's target.
 // A missing file is distinct from a zero-byte file. Unknown projections do not authorize a retry.
-export function projectedContent(tool, params, root, cwd, file) {
+export function projectedContent(tool, params, root, cwd, file, original = regularText) {
   const target = inRepo(root, path.resolve(file));
   if (tool === 'apply_patch') {
-    const {virtual} = patchResult(params, root, cwd);
+    const {virtual} = patchResult(params, root, cwd, original);
     if (!virtual.has(target)) throw new Error('Target missing from patch');
     return virtual.get(target);
   }
   if (tool === 'edit') {
-    const before = regularText(target);
+    const before = original(target);
     if (before === null) throw new Error('Edit target missing');
     return editText(before, textEdits(params), target);
   }
@@ -101,16 +101,33 @@ export function projectedDraft(tool, params, root, cwd, file) {
 
 // Plan once before execution. Never re-apply a patch to an already edited file,
 // nor infer the complete set of expected targets from its after-call summary.
-export function mutationPlan(tool, params, root, cwd, file) {
+export function mutationPlan(tool, params, root, cwd, file, bases) {
+  const blob = s => s === null ? null :
+    createHash('sha1').update('blob '+Buffer.byteLength(s)+'\0').update(s).digest('hex');
+  // Compare the actual input to an edit, not an earlier sample. For a patch
+  // touching a file twice, patchResult consults original only on the first hunk.
+  const original = name => {
+    const s = regularText(name);
+    if (bases?.has(name) && blob(s) !== bases.get(name)) throw new Error('Changed edit base');
+    return s;
+  };
+  const plan = (contents, metadata) => {
+    const expected = new Map([...contents].map(([name,s]) => [name,digest(s)]));
+    if (!bases?.size) return {expected,...metadata};
+    const scripts = new Map();
+    for (const [name,before] of bases) {
+      if (!contents.has(name)) throw new Error('Missing observed target');
+      scripts.set(name,{before,after:blob(contents.get(name))});
+    }
+    return {expected,...metadata,scripts};
+  };
   if (tool === 'apply_patch') {
-    const {virtual,summary,changed} = patchResult(params, root, cwd);
-    const expected = new Map([...virtual].map(([name,content]) => [name,digest(content)]));
-    return {expected,summary,changed};
+    const {virtual,summary,changed} = patchResult(params, root, cwd, original);
+    return plan(virtual,{summary,changed});
   }
-  const content = projectedContent(tool,params,root,cwd,file);
-  const expected = new Map([[file,digest(content)]]);
-  if (tool === 'edit') return {expected,editCount:textEdits(params).length};
-  return {expected,created:!fs.existsSync(file)};
+  const content = projectedContent(tool,params,root,cwd,file,original);
+  return plan(new Map([[file,content]]),tool === 'edit'
+    ? {editCount:textEdits(params).length} : {created:!fs.existsSync(file)});
 }
 
 export function matchesPostimages(root, expected) {

@@ -73,7 +73,13 @@ The default state directory is `<repoRoot>/.tmf`. To store state elsewhere, spec
 
 ## What the plugin can see
 
-The plugin examines tool arguments, returned text and local files. A TypeScript or JavaScript read must cover the whole file, possibly in verified pages at the same version, to record its fingerprint. This check uses a session and file digest. Even a change to a comment can change the fingerprint. A comment-only change, an unrelated export in that file, or a behavior-preserving rewrite can stop a correct draft, and rereading alone does not permit resubmitting that identical draft. This preview is not recommended as a default hard stop for all projects.
+The plugin examines tool arguments, returned text and local files. A TypeScript or JavaScript read must cover the whole file, possibly in verified pages at the same version, to record its fingerprint. Each reader has its own baseline.
+
+**Target first.** Before Write, Edit or Apply Patch, compare each previously observed script target with this session's baseline, even without imports. A change anywhere in that file, including a comment, can trigger `need_read` before any hunk is applied. Read the current file in the same session and resubmit the edit you choose. This target-only check does not demand different text or replay the write. If the file changes again, the check runs again. If a previously observed file disappeared, check for a deletion or move; no new name or replacement is assumed.
+
+A matching successful receipt and verified disk contents for the entire operation advance only the writer's existing baseline. An acknowledged deletion or move retires the writer's old path. Partial reads and writing an unobserved file do not create a whole-file read. This is a before/after check, not a lock against concurrent filesystem changes during a tool call.
+
+**Imports are checked separately.** A comment-only change, unrelated export or behavior-preserving rewrite in an imported file can still stop a correct proposal. The existing dependency recovery rule below can reject the identical draft even after a reread. This preview is not recommended as a default hard stop for all projects.
 
 If the host permits `before_prompt_build` and provides `currentUserMessage`, the plugin also keeps the latest message in memory for that session. It can pass the text to a local Python helper for Java framework checks when `TMF_JAVA_CLASSPATH` is set. Some Java dependencies may go unrecognized without that context. The scripted TypeScript demo needs no conversation access. Review the [host's hook permissions](https://docs.openclaw.ai/plugins/hooks) before making any changes to them.
 
@@ -84,7 +90,7 @@ If the host permits `before_prompt_build` and provides `currentUserMessage`, the
 - **`stale_retry`** — the projected file still matches a blocked draft. Switching from edit to patch or changing the replacement range can leave the result identical. Check the changed behavior and revise the affected code.
 - **`unchanged_java_use`** — the tracked Java use has not changed. A change to unrelated lines need not clear the block.
 
-A revised proposal deferred solely because the **same** script read is still outstanding does not replace the original blocked draft. A newly detected stale dependency creates another protected draft. After the reads, the original blocked contents remain ineligible even through another tool. An allowed revision can still be wrong. Run the project's tests.
+For a dependency collision, a revised proposal deferred solely because the **same** script read is still outstanding does not replace the original blocked draft. A newly detected stale dependency creates another protected draft. After the reads, the original blocked contents remain ineligible even through another tool. An allowed revision can still be wrong. Run the project's tests.
 
 ## What confirms recovery
 

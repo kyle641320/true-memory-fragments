@@ -171,3 +171,72 @@ for(const scenario of ['unchanged','unrelated','incomplete read','different read
     assert.equal(tmf.debugState().pending,0);
   });
 }
+
+for (const tool of ['write','edit','apply_patch']) {
+  test('target-first: '+tool+' checks the file itself; reread then retry and refresh only the author',async t=>{
+    const {read,peer,call,patch,disk}=fixture(t);
+    for(const s of ['a','b','c']) await read({},s);
+    await peer();
+    const next=newSource.replace('tax = 2','tax = 3');
+    const submit=()=>tool==='write'?call('a',tool,{path:'price.ts',content:next}):
+      tool==='edit'?call('a',tool,{path:'price.ts',edits:[{oldText:'tax = 2',newText:'tax = 3'}]}):
+      patch('*** Update File: price.ts\n@@\n-export const tax = 2;\n+export const tax = 3;\n');
+    assert.match((await submit()).reason??'',/need_read.*price.ts/);
+    assert.equal(disk('price.ts'),newSource);
+    await read({limit:1});
+    assert.match((await submit()).reason??'',/need_read/);
+    await read({offset:2,limit:1});
+    assert.equal((await submit()).reason,undefined);
+    assert.equal(disk('price.ts'),next);
+    const use=who=>call(who,'write',{path:who+'.ts',content:fixed});
+    assert.equal((await use('a')).reason,undefined);
+    assert.match((await use('c')).reason??'',/need_read.*price.ts/);
+    assert.match((await use('b')).reason??'',/need_read.*price.ts/);
+  });
+}
+
+test('target-first: stale second file prevents the entire patch; confirmed batch refreshes both',async t=>{
+  const {read,peer,call,patch,update,disk}=fixture(t);
+  await read({path:'cart.ts'});await read();await peer();
+  const op=update('cart.ts','export const total = 1;\n')+
+    '*** Update File: price.ts\n@@\n-export const tax = 2;\n+export const tax = 3;\n';
+  assert.match((await patch(op)).reason??'',/need_read.*price.ts/);
+  assert.equal(disk('cart.ts'),initial);
+  assert.equal(disk('price.ts'),newSource);
+  await read();
+  assert.equal((await patch(op)).reason,undefined);
+  assert.equal(disk('price.ts'),newSource.replace('tax = 2','tax = 3'));
+  assert.equal(disk('cart.ts'),'export const total = 1;\n');
+  assert.equal((await call('a','write',{path:'use.ts',content:"import './price'; import './cart';"})).reason,undefined);
+});
+
+for (const move of [false,true]) {
+  test('target-first: '+(move?'move':'delete')+' protects the source and clears only the confirmed author basis',async t=>{
+    const {read,peer,patch,call,file,disk}=fixture(t);
+    await read();await read({},'other');await peer();
+    const op=move?'*** Update File: price.ts\n*** Move to: moved.ts\n@@\n-export const tax = 2;\n+export const tax = 3;\n':
+      '*** Delete File: price.ts\n';
+    assert.match((await patch(op)).reason??'',/need_read.*price.ts/);
+    assert.equal(disk('price.ts'),newSource);
+    await read();
+    assert.equal((await patch(op)).reason,undefined);
+    assert.equal(fs.existsSync(file('price.ts')),false);
+    if(move)assert.equal(disk('moved.ts'),newSource.replace('tax = 2','tax = 3'));
+    const recreate=who=>call(who,'write',{path:'price.ts',content:initial});
+    assert.match((await recreate('other')).reason??'',/missing.*price.ts/);
+    assert.equal((await recreate('a')).reason,undefined);
+    assert.equal(disk('price.ts'),initial);
+  });
+}
+
+test('target-first: CRLF and UTF-8 work with absolute paths and repeated local edits',async t=>{
+  const {read,call,save,disk,file}=fixture(t,{absolute:true});
+  save('price.ts','// 单价 🪙\r\nexport const price = 1;\r\n');
+  assert.equal((await read()).reason,undefined);
+  for(const n of [1,2]) {
+    const res=await call('a','edit',{path:file('price.ts'),edits:[{oldText:'price = '+n,newText:'price = '+(n+1)}]});
+    assert.equal(res.reason,undefined);
+    assert.match(disk('price.ts'),new RegExp('price = '+(n+1)));
+  }
+  assert.equal((await call('a','write',{path:file('cart.ts'),content:fixed})).reason,undefined);
+});

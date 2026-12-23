@@ -34,6 +34,23 @@ export function rememberScript(state:string,session:string,rel:string,digest:str
   try {fs.renameSync(tmp,record);} finally {fs.rmSync(tmp,{force:true});}
 }
 
+// A target check is separate from import traversal: even a leaf file can change.
+// Only advance an existing, complete observation belonging to this session.
+export function observedScript(state:string,session:string,rel:string):string|undefined {
+  const dir=observations(state,session), record=path.join(dir,sha(rel));
+  if (!fs.existsSync(record)) return;
+  if (!regular(state,record) || fs.statSync(record).size!==40) throw Error("Invalid script observation");
+  const digest=fs.readFileSync(record,"utf8");
+  if (!/^[0-9a-f]{40}$/.test(digest)) throw Error("Invalid script digest");
+  return digest;
+}
+
+export function refreshScript(state:string,session:string,rel:string,before:string,after:string|null) {
+  if (observedScript(state,session,rel)!==before) return;
+  if (after===null) fs.unlinkSync(path.join(observations(state,session),sha(rel)));
+  else if (after!==before) rememberScript(state,session,rel,after);
+}
+
 function specifiers(ts:typeof TS, file:string, source:string) {
   const unit=ts.createSourceFile(file,source,ts.ScriptTarget.Latest,false);
   const names=new Set<string>();

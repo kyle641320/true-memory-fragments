@@ -6,7 +6,7 @@ import * as crypto from "node:crypto";
 import * as os from "node:os";
 import { fileURLToPath } from "node:url";
 
-import {isScript,rememberScript,pythonEdges,type PythonEdge,staleScripts} from "./script-dependencies.ts";
+import {isScript,observedScript,refreshScript,rememberScript,pythonEdges,type PythonEdge,staleScripts} from "./script-dependencies.ts";
 import {patchTargets, projectedContent, projectedDraft, mutationPlan, matchesPostimages, type MutationPlan} from "./postimage.mjs";
 import {paginationInt, readWindow, verifiedPage, mutationReceipt} from "./receipts.ts";
 
@@ -25,7 +25,8 @@ interface Collision { schema_version: string; collision_id: string; canonical_re
 interface Pending { generation: symbol; ttlMs: number; collision: Collision; session: string; cleanupKey?: string; repoKey: string; createdAt: number; expiresAt: number; notices: number; observed: Set<string>; pages: Map<string, [number, number][]>; blockedDrafts:Set<string>; sourceChanged: boolean; nativeRead?: boolean; }
 interface ReadCandidate { pendingKey: string; generation: symbol; paths: string[]; blobs: Map<string,string>; params: Record<string,unknown>; file: string; }
 interface MutationCandidate { pendingKey: string; generation: symbol; file: string; draft: string; }
-interface Preparation { identity?: string; candidates: MutationCandidate[]; }
+interface Preparation { identity: string; candidates: MutationCandidate[]; }
+interface RoutedTarget {event:any;file:string;repo:RepoConfig;}
 interface MutationBatch {
   fingerprint:string; root:string; scope:string; plan:MutationPlan;
   candidates:MutationCandidate[]; observations:Set<string>;
@@ -364,21 +365,23 @@ function mergeEvidence<T>(previous:T[],incoming:T[]):T[] {
   return [...new Map([...previous,...incoming].map(item=>[JSON.stringify(item),item] as const)).values()];
 }
 
-function checkTarget(event:any,cwd:string,config:PluginConfig,ctx:HookContext,request:Preparation):any {
-  expire();
+// Compare the reader's own baseline before projecting any hunk or resolving
+// imports. No blocked-draft list here: a verified reread is sufficient.
+function checkScriptBase(config:PluginConfig,file:string,rel:string,before:string) {
+  const info=fs.lstatSync(file,{throwIfNoEntry:false});
+  if (info && (!info.isFile() || fs.realpathSync(file)!==file)) return block(config,"engine_error");
+  if (info && blobSha(file)===before) return;
+  const name=JSON.stringify(rel).slice(0,1200);
+  const reason=info
+    ? "TMF [need_read]: Target "+name+" changed since your last verified version. Read the current file in full (pages are fine), then decide whether to keep or revise your edit."
+    : "TMF [missing]: Target "+name+" is missing. Check for a deletion or move before recreating it.";
+  return config.mode==="approval"?{requireApproval:{reason}}:{block:true,blockReason:reason};
+}
+
+function checkTarget({event,file,repo}:RoutedTarget,cwd:string,config:PluginConfig,ctx:HookContext,request:Preparation):any {
   const toolName=String(event.toolName||"").toLowerCase(), params=event.params||{};
-  if (!touchTools.has(toolName)) return undefined; // shell cannot unlock
-  const file=resolveFile(params,cwd); if (!file) return undefined; // documented pathless fail-open
-  let repo:RepoConfig|undefined;
-  try { repo=route(file,config.repos||[]); } catch { return block(config,"state_root_error"); }
-  if (!repo) return undefined;
-  const identity=callKey(ctx,event);
-  if (!request.identity) {
-    const error=reserveIdentity(identity,toolName,ctx.sessionId??event.sessionId);
-    if (error) return identityBlock(error);
-    request.identity=identity;
-  }
-  const session=JSON.parse(identity!)[0] as string;
+  const identity=request.identity;
+  const session=JSON.parse(identity)[0] as string;
   const key=pendingKey(session,repo,file);
   const active=pending.get(key);
 
@@ -606,24 +609,30 @@ function recordSource(key:string, event:any, config:PluginConfig, target:NonNull
   observation(config,target.repo,{action,path:target.rel,sha:attempt.expected,ranges,task:currentTasks.get(session)||""});
   return action==="write";
 }
-function prepareMutation(key:string,event:any,items:any[],cwd:string,config:PluginConfig,candidates:MutationCandidate[]) {
+function prepareMutation(key:string,event:any,items:any[],cwd:string,config:PluginConfig,candidates:MutationCandidate[],
+                         bases:Map<string,string>) {
   const observations=new Set<string>();
   for (const item of items) {
     const target=sourceTarget(item,cwd,config);
     if (target) observations.add(target.file);
   }
-  if (!candidates.length && !observations.size) return;
-  const file=candidates[0]?.file ?? observations.values().next().value!;
+  if (!candidates.length && !observations.size && !bases.size) return;
+  const file=candidates[0]?.file ?? observations.values().next().value ?? bases.keys().next().value!;
   const repo=route(file,config.repos||[]);
   if (!repo) throw Error("Missing mutation scope");
   const root=repo.repoRoot, scope=repoKey(repo), tool=String(event.toolName).toLowerCase();
   const params=event.params||{};
-  const plan=mutationPlan(tool,params,root,cwd,file);
+  const plan=mutationPlan(tool,params,root,cwd,file,bases);
   for (const target of plan.expected.keys()) {
     const owner=route(target,config.repos||[]);
     if (!owner || repoKey(owner)!==scope) throw Error("Ambiguous mutation scope");
   }
   if (candidates.some(c=>plan.expected.get(c.file)!==c.draft)) throw Error("Draft changed during dispatch");
+  // Dependency checks may have taken time since the first target comparison.
+  for (const [target,before] of bases) {
+    const refused=checkScriptBase(config,target,path.relative(root,target),before);
+    if (refused) return refused;
+  }
   mutations.set(key,{root,scope,plan,candidates,observations,fingerprint:actionFingerprint(tool,params,cwd)});
 }
 
@@ -677,20 +686,62 @@ function finishMutation(key:string, event:any, cwd:string, config:PluginConfig):
       rejected.upstream++; return;
     }
   }
+  // Use only the planned digest, never an unverified later disk read. Each
+  // verified edit advances its author's existing basis, not any other reader's.
+  if (verified && plan.scripts) {
+    const session=JSON.parse(key)[0] as string;
+    for (const [file,{before,after}] of plan.scripts) {
+      if (plan.changed && !plan.changed.has(file)) continue;
+      const repo=route(file,config.repos||[]);
+      if (!repo || repoKey(repo)!==scope) return;
+      const rel=path.relative(root,file).split(path.sep).join("/");
+      try { refreshScript(canonicalRepo(repo).stateRoot,session,rel,before,after); }
+      catch { rejected.postimage++; return; }
+    }
+  }
   // Release only after all targets, including non-pending patch siblings, agree.
   for (const c of candidates) pending.delete(c.pendingKey);
   return verified ? candidates.length : undefined;
 }
 
 export function runPreToolUse(event:any,cwd:string,config:PluginConfig,ctx:HookContext={}):any {
-  const items=patchEvents(event);
-  const request:Preparation={candidates:[]};
+  expire();
+  const tool=String(event.toolName||"").toLowerCase();
+  if (!touchTools.has(tool)) return;
+  const items=patchEvents(event), targets:RoutedTarget[]=[];
   for (const item of items) {
-    const refused=checkTarget(item,cwd,config,ctx,request);
+    const file=resolveFile(item.params||{},cwd);
+    if (!file) continue;
+    try {
+      const repo=route(file,config.repos||[]);
+      if (repo) targets.push({event:item,file,repo});
+    } catch { return block(config,"state_root_error"); }
+  }
+  if (!targets.length) return;
+  const key=callKey(ctx,event);
+  const error=reserveIdentity(key,tool,ctx.sessionId??event.sessionId);
+  if (error || !key) return identityBlock(error||"identity_missing_or_mismatched");
+  const request:Preparation={identity:key,candidates:[]};
+  const bases=new Map<string,string>();
+  if (mutationTools.has(tool)) {
+    const session=JSON.parse(key)[0] as string;
+    for (const {file,repo} of targets) {
+      if (!isScript(file)) continue;
+      try {
+        const {repoRoot,stateRoot}=canonicalRepo(repo);
+        const rel=path.relative(repoRoot,file).split(path.sep).join("/");
+        const before=observedScript(stateRoot,session,rel);
+        if (!before) continue;
+        const refused=checkScriptBase(config,file,rel,before);
+        if (refused) return refused;
+        bases.set(file,before);
+      } catch { return block(config,"engine_error"); }
+    }
+  }
+  for (const target of targets) {
+    const refused=checkTarget(target,cwd,config,ctx,request);
     if (refused) return refused;
   }
-  const key=request.identity;
-  if (!key) return;
   // A multi-file patch has one real identity. No after-call authority is saved
   // until every target passes its own gate.
   if (String(event.toolName).toLowerCase()==="read") {
@@ -703,10 +754,10 @@ export function runPreToolUse(event:any,cwd:string,config:PluginConfig,ctx:HookC
     return;
   }
   try {
-    prepareMutation(key,event,items,cwd,config,request.candidates);
+    return prepareMutation(key,event,items,cwd,config,request.candidates,bases);
   } catch {
     rejected.projection++;
-    if (request.candidates.length) return block(config,"draft_unverified");
+    if (request.candidates.length || bases.size) return block(config,"draft_unverified");
   }
 }
 export function runAfterToolCall(event:any,cwd:string,config:PluginConfig,ctx:HookContext={},
