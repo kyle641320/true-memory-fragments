@@ -23,7 +23,7 @@ function regular(root:string, file:string) {
 function observations(state:string,session:string,kind="script-observed") {
   return path.join(state,kind,sha(session));
 }
-export function rememberScript(state:string,session:string,rel:string,digest:string,kind:"python-observed"|"script-observed"="script-observed") {
+export function rememberScript(state:string,session:string,rel:string,digest:string,kind:"python-observed"|"script-observed"|"work-basis"="script-observed") {
   const dir=observations(state,session,kind);
   for(const d of [state,path.dirname(dir),dir]) {
     if(!fs.existsSync(d)) fs.mkdirSync(d,{mode:0o700,recursive:true});
@@ -68,7 +68,7 @@ function specifiers(ts:typeof TS, file:string, source:string) {
 }
 
 export function staleScripts(root:string,state:string,session:string,target:string,projected:string) {
-  const stale:{path:string;current_source_blob:string|null}[]=[];
+  const stale:{path:string;stored_blob:string;current_source_blob:string|null}[]=[];
   const dir=observations(state,session);
   if(!fs.existsSync(dir)||fs.realpathSync(dir)!==dir||!local(root,target))return stale;
   const ts:typeof TS=load("typescript"); // loaded only for edits after a verified script read
@@ -94,7 +94,7 @@ export function staleScripts(root:string,state:string,session:string,target:stri
       if(regular(dir,record) && fs.statSync(record).size===40) {
         const observed=fs.readFileSync(record,"utf8");
         const blob=createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest("hex");
-        if(/^[0-9a-f]{40}$/.test(observed) && observed!==blob)stale.push({path:rel,current_source_blob:blob});
+        if(/^[0-9a-f]{40}$/.test(observed) && observed!==blob)stale.push({path:rel,stored_blob:observed,current_source_blob:blob});
       }
       // Traversing a helper reveals edges only. It is never a Read receipt.
       queue.push([dep,bytes.toString("utf8")]);
@@ -112,4 +112,43 @@ export function pythonEdges(state:string,session:string,rel:string):PythonEdge[]
   return Array.isArray(values) ? values.filter(e=>e && safe(e.path) && e.path.endsWith(".py") &&
     typeof e.qualname==="string" && /^[a-f0-9]{64}$/.test(e.digest) && /^[a-f0-9]{64}$/.test(e.use) &&
     (e.resource===undefined || safe(e.resource))) : [];
+}
+
+
+// A verified Read can advance the reader's knowledge without committing all
+// of their work. Copy only the older dependency bindings of a blocked target.
+// No draft, choice, notice, or read authority survives a process boundary.
+export function workBasis(root:string,state:string,session:string,target:string) {
+  const key=JSON.stringify([root,target]);
+  const dir=observations(state,session,"work-basis"), file=path.join(dir,sha(key));
+  const bindings=new Map<string,string>();
+  const info=fs.lstatSync(file,{throwIfNoEntry:false});
+  if (info) {
+    if (!regular(state,file) || info.size>1048576) throw Error("Invalid work basis");
+    const rows=JSON.parse(fs.readFileSync(file,"utf8"));
+    if (!Array.isArray(rows) || !rows.length) throw Error("Empty work basis");
+    for (const row of rows) {
+      if (!Array.isArray(row) || row.length!==2) throw Error("Invalid binding");
+      const [rel,blob]=row;
+      if (typeof rel!=="string" || path.isAbsolute(rel) || path.normalize(rel)!==rel ||
+          !local(root,path.resolve(root,rel)) || typeof blob!=="string" || !/^[0-9a-f]{40}$/.test(blob))
+        throw Error("Invalid work basis binding");
+      bindings.set(rel,blob);
+    }
+  }
+  return {
+    bindings,
+    retain(items: {path:string;stored_blob?:string|null}[]) {
+      const size=bindings.size;
+      for (const {path:rel,stored_blob:before} of items) {
+        if (rel!==target && before && /^[0-9a-f]{40}$/.test(before) && !bindings.has(rel))
+          bindings.set(rel,before);
+      }
+      if (bindings.size===size) return;
+      const data=JSON.stringify([...bindings]);
+      if (Buffer.byteLength(data)>1048576) throw Error("Oversized work basis");
+      rememberScript(state,session,key,data,"work-basis");
+    },
+    release() { if (info) fs.unlinkSync(file); }
+  };
 }

@@ -102,6 +102,30 @@ The choice covers one attempt with that resulting file content, in that session 
 
 This tool is for OpenClaw block mode. Check that the agent can see `tmf_keep` (include it in any explicit tool allowlist). Hosts without the tool retain the existing retry rule. It does not override approval mode, missing sources, or unverified reads. A change to just the JS/TS target still follows the target-first rule above. TMF signals a change, not whether the decision is correct.
 
+### Interrupted work (after rc9)
+
+Reading a changed dependency is not the same as finishing a change to its caller.
+When a JS/TS import or Python cross-file check reports an older source fingerprint,
+the plugin keeps that binding for this session, checkout and target under
+`<stateRoot>/work-basis/`. Only relative dependency paths and old Git blob IDs
+are stored there, not drafts, notice IDs, choices, or source text. A new task on
+another target can still use the latest verified read. Two drafts for the same
+target in one session share the same basis.
+
+If the process exits before a verified write, retry in the same session and checkout
+with the same state directory. A remaining difference triggers a new notice.
+Read again and revise or choose to keep; the old choice never authorizes a retry.
+If a receipt was lost, check the actual target before resubmitting. Nothing is
+automatically replayed. A successful receipt alone is insufficient: every planned
+target and the required dependency versions must agree before release.
+Python implicit dependencies keep their previous digests until this verification.
+Java continues to use its existing dependency checks.
+
+This does not recover notices lost before the upgrade, make an entire checkout
+transactional, or coordinate concurrent gateway processes. An abandoned target
+can prompt again if reopened in the same session. Retain the state directory
+with the rest of the session's fingerprints.
+
 ## What confirms recovery
 
 - **Read**: the source bytes must match the before-call version. The native `kind: "text"` body must match the delivered text and the exact requested slice (native CRLF presentation is normalized to LF). Only explicit complete line pages with matching text, continuation, byte and line counts and known totals count toward coverage. Cursor fragments, adaptive clipping, unknown details and failed calls do not count. Plain text adapters retain their exact-slice contract.

@@ -178,3 +178,92 @@ test('keep: retaining a Java call in a revised draft does not require another re
   assert.equal(disk(target),revised);
   assert.equal(tmf.debugState().pending,0);
 });
+
+for(const java of [false,true]){
+  test('restart: native '+(java?'Java':'Python')+' unchanged use needs no rewrite',async t=>{
+    const {cwd,call,save,disk,run,confirmed}=fixture(t);
+    const dep=java?'api/Price.java':'price.py',target=java?'Client.java':'cart.py';
+    if(java){
+      fs.mkdirSync(path.join(cwd,'api'));
+      process.env.TMF_JAVA_CLASSPATH='classes';
+    }
+    const source=java?'package api;\npublic class Price {\n public static int rate(){return 12;}\n}\n':'def rate():\n    return 12\n';
+    const initial=java?'class Client { int total(){return api.Price.rate();} }\n':'from price import rate\n\ndef total():\n    return rate()\n';
+    const draft=initial.replace('rate()','rate()+1');
+    save(dep,source);
+    if(java)run('javac','-g','-d','classes',dep);
+    run(python,path.join(root,'integrations/reflex/scripts/local_warm.py'),cwd,dep,'--state-root',path.join(cwd,'.tmf'));
+    await call('read',{path:dep});
+    await call('write',{path:target,content:initial});
+    const changed=source.replace('12','1200');
+    await call('write',{path:dep,content:changed},'b');
+    if(java)run('javac','-g','-d','classes',dep);
+    const params={path:target,content:draft};
+    const first=notice(await call('write',params));
+    assert.equal(disk(target),initial);
+    assert.equal(await call('read',{path:dep}),changed);
+    tmf.resetState();
+    assert.equal(await call('tmf_keep',{notice:first}),false);
+    const next=notice(await call('write',params));
+    assert.equal(disk(target),initial);
+    assert.equal(await call('read',{path:dep}),changed);
+    assert.equal(await call('tmf_keep',{notice:next}),true);
+    assert.match(await call('write',params),/Successfully wrote/);
+    assert.equal(disk(target),draft);
+    assert.equal(tmf.debugState().pending,0);
+    assert.equal(confirmed.filter(s=>s.includes('cleared 1 pending')).length,1);
+    assert.match(await call('write',{path:target,content:draft.replace('+1','+2')}),/Successfully wrote/);
+  });
+}
+
+test('resource basis stays unchanged until the target is confirmed',async t=>{
+  const {cwd,call,save,disk,run}=fixture(t);
+  const dep='loader.py',target='cart.py';
+  const loader='import os\n\ndef load(name):\n    with open(os.path.join(os.path.dirname(__file__), name)) as f:\n        return f.read()\n';
+  const initial="from loader import load\nprice = load('price.txt')\n";
+  const draft=initial.replace('price =','total =');
+  save(dep,loader);save('price.txt','12');
+  run(python,path.join(root,'integrations/reflex/scripts/local_warm.py'),cwd,dep,'--state-root',path.join(cwd,'.tmf'));
+  await call('read',{path:dep});
+  const submit=content=>call('write',{path:target,content});
+  assert.match(await submit(initial),/Successfully wrote/);
+  const dir=path.join(cwd,'.tmf','python-observed');
+  const record=()=>fs.readFileSync(path.join(dir,fs.readdirSync(dir,{recursive:true}).find(x=>x.includes(path.sep))),'utf8');
+  const old=record();
+  assert.match(old,/price\.txt/);
+  save('price.txt','1200');
+  const first=notice(await submit(draft));
+  assert.equal(await call('read',{path:dep}),loader);
+  assert.equal(record(),old);
+  assert.equal(await call('tmf_keep',{notice:first}),true);
+  assert.equal(record(),old);
+  tmf.resetState();
+  const next=notice(await submit(draft));
+  assert.equal(disk(target),initial);
+  assert.equal(await call('read',{path:dep}),loader);
+  assert.equal(await call('tmf_keep',{notice:next}),true);
+  assert.match(await submit(draft),/Successfully wrote/);
+  assert.equal(disk(target),draft);
+  assert.notEqual(record(),old);
+  tmf.resetState();
+  assert.match(await submit(initial),/Successfully wrote/);
+});
+
+for (const tool of ['edit','apply_patch']) {
+  test('restart: '+tool+' can finish a revised draft after a new read',async t=>{
+    const {call,save,disk}=fixture(t);
+    const dep='price.ts',target='cart.ts',initial='export const total = 0;\n';
+    save(dep,'export const price = 12;\n');save(target,initial);
+    await call('read',{path:dep});await call('read',{path:target});
+    save(dep,'export const price = 1200;\n');
+    const submit=content=>call(tool,tool==='edit'?{path:target,edits:[{oldText:initial,newText:content}]}:
+      {input:'*** Begin Patch\n*** Update File: cart.ts\n@@\n-'+initial+content.trimEnd().split('\n').map(x=>'+'+x+'\n').join('')+'*** End Patch'});
+    const draft="import {price} from './price.js';\nexport const total = price;\n";
+    notice(await submit(draft));await call('read',{path:dep});tmf.resetState();
+    notice(await submit(draft));assert.equal(disk(target),initial);
+    await call('read',{path:dep});
+    const revision=draft.replace('= price;', '= price / 100;');
+    await submit(revision);assert.equal(disk(target),revision);tmf.resetState();
+    assert.match(await call('write',{path:target,content:revision+'// next\n'}),/Successfully wrote/);
+  });
+}

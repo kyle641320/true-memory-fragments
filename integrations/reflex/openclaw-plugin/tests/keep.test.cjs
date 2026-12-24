@@ -148,3 +148,84 @@ test('keep: ending a session retires its choices',async t=>{
   await f.hooks.session_end({sessionKey:'a'},{sessionKey:'a'});
   assert.equal(await f.keep(n),false);
 });
+
+for(const phase of ['read','keep','failed','missing receipt','wrong bytes','changed again','committed']){
+  test('basis survives memory reset after '+phase,async t=>{
+    const f=fixture(t),n=await f.collide();
+    await f.read();
+    if(phase!=='read')assert.equal(await f.keep(n),true);
+    if(!['read','keep'].includes(phase)){
+      const a=await f.write();
+      assert.equal(a.reason,undefined);
+      if(phase!=='failed')f.save(phase==='wrong bytes'?'different':draft,'cart.ts');
+      if(phase==='changed again')f.save(changed+'// v3\n');
+      if(phase!=='missing receipt')await a.finish(phase==='failed'?{isError:true}:receipt());
+    }
+    tmf.resetState();
+    assert.equal(await f.keep(n),false);
+    const r=await f.write();
+    if(phase==='committed')return assert.equal(r.reason,undefined);
+    assert.match(r.reason,/need_read/);
+    const next=id(r.reason);
+    assert.notEqual(n,next);
+    assert.equal(await f.keep(next),false);
+    await f.read();
+    assert.equal(await f.keep(next),true);
+    const retry=await f.write();
+    assert.equal(retry.reason,undefined);
+    f.save(draft,'cart.ts');await retry.finish(receipt());
+    tmf.resetState();
+    assert.equal((await f.write()).reason,undefined);
+  });
+}
+
+test('finishing one target cannot acknowledge another or taint new work',async t=>{
+  const f=fixture(t),n=await f.collide();
+  assert.match((await f.write(draft,'other.ts')).reason,/need_read/);
+  await f.read();
+  assert.equal(await f.keep(n),true);
+  const a=await f.write();
+  assert.equal(a.reason,undefined);
+  f.save(draft,'cart.ts');await a.finish(receipt());
+  tmf.resetState();
+  assert.equal((await f.write()).reason,undefined);
+  assert.equal((await f.write(draft,'new.ts')).reason,undefined);
+  assert.equal((await f.call('write',{path:'other.ts',content:draft},'b')).reason,undefined);
+  assert.match((await f.write(draft,'other.ts')).reason,/need_read/);
+});
+
+test('reverting the dependency to its original version removes the difference',async t=>{
+  const f=fixture(t);await f.collide();await f.read();tmf.resetState();
+  f.save(src);
+  assert.equal((await f.write()).reason,undefined);
+});
+
+test('a late receipt cannot erase a later collision after restart',async t=>{
+  const f=fixture(t),n=await f.collide();
+  await f.read();assert.equal(await f.keep(n),true);
+  const late=await f.write();
+  assert.equal(late.reason,undefined);
+  tmf.resetState();
+  f.save(changed+'// v3\n');
+  assert.match((await f.write()).reason,/need_read/);
+  await f.read();
+  f.save(draft,'cart.ts');
+  await late.finish(receipt());
+  tmf.resetState();
+  assert.match((await f.write()).reason,/need_read/);
+});
+
+test('incomplete two-target patch keeps both bases after restart',async t=>{
+  const f=fixture(t),n=await f.collide();
+  f.save('// old\n','other.ts');
+  const second=id((await f.write(draft,'other.ts')).reason);
+  await f.read();assert.equal(await f.keep(n),true);assert.equal(await f.keep(second),true);
+  const hunk=name=>'*** Update File: '+name+'\n@@\n-// old\n'+draft.trimEnd().split('\n').map(x=>'+'+x+'\n').join('');
+  const input='*** Begin Patch\n'+hunk('cart.ts')+hunk('other.ts')+'*** End Patch';
+  const a=await f.call('apply_patch',{input});
+  assert.equal(a.reason,undefined);
+  f.save(draft,'cart.ts');
+  await a.finish(text('Successfully updated cart.ts, other.ts'));
+  tmf.resetState();
+  for(const name of ['cart.ts','other.ts'])assert.match((await f.write(draft,name)).reason,/need_read/);
+});

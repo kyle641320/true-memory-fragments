@@ -6,7 +6,7 @@ import * as crypto from "node:crypto";
 import * as os from "node:os";
 import { fileURLToPath } from "node:url";
 
-import {isScript,observedScript,refreshScript,rememberScript,pythonEdges,type PythonEdge,staleScripts} from "./script-dependencies.ts";
+import {workBasis,isScript,observedScript,refreshScript,rememberScript,pythonEdges,type PythonEdge,staleScripts} from "./script-dependencies.ts";
 import {patchTargets, projectedContent, projectedDraft, mutationPlan, matchesPostimages, type MutationPlan} from "./postimage.mjs";
 import {paginationInt, readWindow, verifiedPage, mutationReceipt} from "./receipts.ts";
 
@@ -20,7 +20,7 @@ const MAX_REASON = 1800;
 export interface RepoConfig { repoRoot: string; stateRoot?: string; }
 export interface PluginConfig { enabled?: boolean; mode?: "block"|"approval"; python?: string; tmfRoot?: string; repos?: RepoConfig[]; pendingTtlMs?: number; }
 interface HookContext { agentId?: string; sessionKey?: string; sessionId?: string; runId?: string; toolCallId?: string; }
-interface StalePath { path: string; implicit?: PythonEdge & {current:string|null}; qualname?: string; current_source_blob: string|null; anchor?: {line_start?: number|null; line_end?: number|null; reliable?: boolean}; }
+interface StalePath { stored_blob?:string|null; path: string; implicit?: PythonEdge & {current:string|null}; qualname?: string; current_source_blob: string|null; anchor?: {line_start?: number|null; line_end?: number|null; reliable?: boolean}; }
 interface Collision { schema_version: string; collision_id: string; canonical_repo_root: string; canonical_state_root: string; blocked_action_fingerprint: string; blocked_tool: string; blocked_target_path: string; stale_paths: StalePath[]; java_uses?: string[][]; recovery_commands?: string[]; reason?: string; session_identity?: string; run_identity?: string|null; }
 interface KeepChoice {
   notice:string; generation:symbol; draft:string; base:string; accepted:boolean;
@@ -136,6 +136,19 @@ function parseDecision(proc: ReturnType<typeof spawnSync>): any|undefined {
   const line=raw.trim().split("\n").at(-1); if (!line) return undefined;
   try { return JSON.parse(line); } catch { return undefined; }
 }
+// Reads of an implicit Python dependency are provisional for this target.
+// Pass the verified version to the retry, never to unrelated checks.
+function effectiveEdges(state:string,session:string,rel:string,active?:Pending) {
+  const edges=pythonEdges(state,session,rel);
+  if (active) for (const item of active.collision.stale_paths) {
+    const source=item.implicit;
+    if (!source?.current || !active.observed.has(item.path)) continue;
+    const edge=edges.find(e=>e.use===source.use && e.digest===source.digest);
+    if (edge) edge.digest=source.current;
+  }
+  return edges;
+}
+
 function checkSource(event:any,cwd:string,config:PluginConfig,repo:RepoConfig,session:string): {status:number|null; decision:any|undefined} {
   const input=event.params||{}, tool=String(event.toolName||"").toLowerCase(), file=resolveFile(input,cwd);
   const {repoRoot:root,stateRoot:state}=canonicalRepo(repo);
@@ -160,7 +173,7 @@ function checkSource(event:any,cwd:string,config:PluginConfig,repo:RepoConfig,se
     }
   }
   const observations=file?.endsWith(".py") && mutationTools.has(tool)
-    ? pythonEdges(state,session,path.relative(root,file).split(path.sep).join("/")) : [];
+    ? effectiveEdges(state,session,path.relative(root,file).split(path.sep).join("/"),pending.get(pendingKey(session,repo,file))) : [];
   // A peer's successful Java mutation re-warms shared claims. Only the
   // current reader's verified pages can qualify that refresh as a reread.
   const javaReads=file?.endsWith(".java") && mutationTools.has(tool) && process.env.TMF_JAVA_CLASSPATH
@@ -389,19 +402,12 @@ function finishSourceRead(active:Pending,rel:string,text:string,digest:string,re
   if (implicit.length && sameRequiredBlobs(active)!=="same") return;
   const refresh=()=>{
     if (!implicit.length) return;
-    const {canonical_state_root:state,blocked_target_path:target}=active.collision;
-    const edges=pythonEdges(state,active.session,target);
     const moved=implicit.filter(e=>!e.current && !e.resource);
     if (moved.length) {
       const fresh=inspectPython(config,{root:active.collision.canonical_repo_root,refresh:moved});
       if (!fresh || blobSha(file)!==digest) throw Error("Unverified changed declaration");
       for(const item of moved) item.current=fresh[item.use]||null;
     }
-    for (const e of edges) {
-      const item=implicit.find(x=>x.use===e.use && x.digest===e.digest);
-      if (item?.current) e.digest=item.digest=item.current;
-    }
-    rememberScript(state,active.session,target,JSON.stringify(edges),"python-observed");
   };
   if (required.every(item=>item.implicit?.resource)) {
     refresh();
@@ -441,6 +447,41 @@ function checkScriptBase(config:PluginConfig,file:string,rel:string,before:strin
     ? "TMF [need_read]: Target "+name+" changed since your last verified version. Read the current file in full (pages are fine), then decide whether to keep or revise your edit."
     : "TMF [missing]: Target "+name+" is missing. Check for a deletion or move before recreating it.";
   return config.mode==="approval"?{requireApproval:{reason}}:{block:true,blockReason:reason};
+}
+
+function basisFor(repo:RepoConfig,session:string,file:string) {
+  const {repoRoot:root,stateRoot:state}=canonicalRepo(repo);
+  return workBasis(root,state,session,path.relative(root,file).split(path.sep).join("/"));
+}
+
+// Recompute from old bindings, not a persisted workflow. During an active
+// retry the paired Read/keep checks below already guard these dependencies.
+function compareBasis(check:ReturnType<typeof checkSource>,basis:ReturnType<typeof workBasis>,
+                      repo:RepoConfig,file:string,event:any) {
+  if (!basis.bindings.size) return;
+  const {repoRoot:root,stateRoot:state}=canonicalRepo(repo);
+  const incoming:Collision|undefined=check.status===2 ? check.decision : undefined;
+  if (incoming?.schema_version!=="tmf.reflex.collision.v1" &&
+      !(check.status===0 && check.decision?.decision==="allow")) throw Error("Unverified source");
+  const paths=(incoming?.stale_paths||[]).filter(p=>!isScript(file)||!basis.bindings.has(p.path));
+  for (const [rel,before] of basis.bindings) {
+    const dep=path.resolve(root,rel);
+    if (canonicalPath(dep)!==dep) throw Error("Dependency moved");
+    const current=blobSha(dep);
+    if (current!==before && !paths.some(p=>p.path===rel))
+      paths.push({path:rel,stored_blob:before,current_source_blob:current});
+  }
+  if (!paths.length) {
+    check.status=0;
+    check.decision={decision:"allow"};
+    return;
+  }
+  const rel=path.relative(root,file).split(path.sep).join("/");
+  const fingerprint=actionFingerprint(event.toolName,event.params||{},rel);
+  check.status=2;
+  check.decision={...incoming,schema_version:"tmf.reflex.collision.v1",collision_id:fingerprint,
+    canonical_repo_root:root,canonical_state_root:state,blocked_action_fingerprint:fingerprint,
+    blocked_tool:event.toolName,blocked_target_path:rel,stale_paths:paths};
 }
 
 function checkTarget({event,file,repo}:RoutedTarget,cwd:string,config:PluginConfig,ctx:HookContext,request:Preparation):any {
@@ -504,6 +545,10 @@ function checkTarget({event,file,repo}:RoutedTarget,cwd:string,config:PluginConf
     if (check.status===2) {
       const incoming=check.decision as Collision;
       if (incoming?.schema_version==="tmf.reflex.collision.v1") {
+        if (isScript(file) || file.endsWith(".py")) {
+          try { basisFor(repo,session,file).retain(incoming.stale_paths); }
+          catch { return block(config,"engine_error"); }
+        }
         const previous=active.collision;
         const uses=mergeEvidence(previous.java_uses || [],incoming.java_uses || []);
         const script=isScript(file);
@@ -577,6 +622,14 @@ function checkTarget({event,file,repo}:RoutedTarget,cwd:string,config:PluginConf
   if ((isScript(file) || (file.endsWith(".java") && process.env.TMF_JAVA_CLASSPATH)) && mutationTools.has(toolName) &&
       !(check.status===0 && check.decision?.decision==="allow") &&
       !(check.status===2 && check.decision?.schema_version==="tmf.reflex.collision.v1")) return block(config,"engine_error");
+  if (mutationTools.has(toolName) && (isScript(file) || file.endsWith(".py"))) {
+    try {
+      const basis=basisFor(repo,session,file);
+      compareBasis(check,basis,repo,file,event);
+      if (check.status===2 && check.decision?.schema_version==="tmf.reflex.collision.v1")
+        basis.retain(check.decision.stale_paths);
+    } catch { return block(config,"engine_error"); }
+  }
   if (check.status!==2 || check.decision?.schema_version!=="tmf.reflex.collision.v1") return undefined;
   const collision=check.decision as Collision;
   if (session) {
@@ -647,7 +700,7 @@ function sourceTarget(event:any,cwd:string,config:PluginConfig){
   return {repo,file,rel:path.relative(canonicalRepo(repo).repoRoot,file).split(path.sep).join("/")};
 }
 function recordSource(key:string, event:any, config:PluginConfig, target:NonNullable<ReturnType<typeof sourceTarget>>,
-                      attempt:SourceAttempt) {
+                      attempt:SourceAttempt, deferred?: Array<()=>void>) {
   if (attempt.scope!==repoKey(target.repo) || attempt.path!==target.rel || event.error!=null) return false;
   const action=attempt.tool==="read"?"read":"write";
   if (attempt.expected==='absent') return action==='write' && !fs.existsSync(target.file);
@@ -683,12 +736,16 @@ function recordSource(key:string, event:any, config:PluginConfig, target:NonNull
     if(action==="write" && bytes.length<=1048576) {
       const {repoRoot:root,stateRoot:state}=canonicalRepo(target.repo);
       const entries=verifiedSources(session,attempt.scope,".py",target.rel);
-      const previous=pythonEdges(state,session,target.rel);
+      const previous=effectiveEdges(state,session,target.rel,pending.get(pendingKey(session,target.repo,target.file)));
       if(!entries.length && !previous.length) return false;
       const edges=inspectPython(config,{root,rel:target.rel,expected:attempt.expected,
         reads:Object.fromEntries(entries.slice(-64)),previous});
-      if(edges && (edges.length || previous.length))
-        rememberScript(state,session,target.rel,JSON.stringify(edges),"python-observed");
+      if(edges && (edges.length || previous.length)) {
+        // Inspection can run out of process. Commit only after every sibling
+        // and the upstream versions have been checked again.
+        const data=JSON.stringify(edges);
+        deferred?.push(()=>rememberScript(state,session,target.rel,data,"python-observed"));
+      }
     }
     return false;
   }
@@ -770,19 +827,20 @@ function finishMutation(key:string, event:any, cwd:string, config:PluginConfig):
     }
   }
   const confirmed=new Set<string>();
+  const deferred: Array<()=>void>=[];
   if (verified && observations.size) {
     for (const item of patchEvents(event)) {
       const target=sourceTarget(item,cwd,config);
       if (!target || !observations.has(target.file) || (plan.changed && !plan.changed.has(target.file))) continue;
       const expected=plan.expected.get(target.file);
-      if (expected && recordSource(key,item,config,target,{path:target.rel,scope,tool,expected}))
+      if (expected && recordSource(key,item,config,target,{path:target.rel,scope,tool,expected},deferred))
         confirmed.add(target.file);
     }
   }
   if (candidates.some(c=>pending.get(c.pendingKey)?.collision.java_uses?.length && !confirmed.has(c.file))) return;
   // Python/Java bookkeeping can run out of process. Check the targets and
   // upstream again if that work took place while a recovery was in flight.
-  if (verified && observations.size && candidates.length) {
+  if (verified && observations.size && (candidates.length || deferred.length)) {
     if (!matchesPostimages(root,plan.expected)) { rejected.postimage++; return; }
     if (candidates.some(c=>sameRequiredBlobs(pending.get(c.pendingKey)!,c.file)!=="same")) {
       rejected.upstream++; return;
@@ -800,6 +858,16 @@ function finishMutation(key:string, event:any, cwd:string, config:PluginConfig):
       try { refreshScript(canonicalRepo(repo).stateRoot,session,rel,before,after); }
       catch { rejected.postimage++; return; }
     }
+  }
+  if (verified) {
+    try {
+      for (const commit of deferred) commit();
+      for (const c of candidates) {
+        if (!isScript(c.file) && !c.file.endsWith(".py")) continue;
+        const active=pending.get(c.pendingKey)!;
+        basisFor(route(c.file,config.repos||[])!,active.session,c.file).release();
+      }
+    } catch { rejected.postimage++; return; }
   }
   // Release only after all targets, including non-pending patch siblings, agree.
   for (const c of candidates) pending.delete(c.pendingKey);
