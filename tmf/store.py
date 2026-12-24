@@ -266,9 +266,25 @@ class Store:
 
     def iter_claims(self) -> Iterable[Claim]:
         self.init()
+        # Share only immutable strings within this scan. Full repositories
+        # repeat field names, paths and binding metadata thousands of times.
+        # Bound the pool even when an iterator is consumed incrementally.
+        pool: dict[str, str] = {}
+
+        def share(text: str) -> str:
+            if len(text) > 128:
+                return text
+            if len(pool) >= 8192:
+                return pool.get(text, text)
+            return pool.setdefault(text, text)
+
+        def record(pairs):
+            return {share(k): share(v) if isinstance(v, str) else v for k, v in pairs}
+
+        decode = json.JSONDecoder(object_pairs_hook=record).decode
         for path in sorted(self.claims_dir.glob("*.json")):
             try:
-                yield self._mark_claim_foreign(Claim.from_dict(json.loads(path.read_text(encoding="utf-8"))))
+                yield self._mark_claim_foreign(Claim.from_dict(decode(path.read_text(encoding="utf-8"))))
             except Exception:
                 # v0 is conservative: corrupt cache is ignored; source fallback remains available.
                 continue

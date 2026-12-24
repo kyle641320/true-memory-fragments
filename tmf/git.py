@@ -18,6 +18,8 @@ class GitRepo:
         self.root = Path(root).resolve()
         self._head_cache: str | None | object = _UNSET
         self._blob_cache: dict[str, tuple[int, int, int, str | None]] = {}
+        # One last exact-source span map per extractor; never a freshness verdict.
+        self._span_maps: dict[str, tuple[str, bytes, dict[str, str]]] = {}
 
     def run(self, *args: str, check: bool = True) -> str:
         proc = subprocess.run(

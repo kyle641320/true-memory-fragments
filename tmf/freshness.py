@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 
 from .extract import extract_apis, extract_classes, extract_configs, extract_declarations, extract_functions
@@ -15,6 +16,25 @@ class Freshness:
     stale_bindings: list[str]
 
 
+def _span_hash(repo: GitRepo, path: str, name: str, source: str, extract, field: str) -> str | None:
+    """Share pure parsing only. Every lookup still reads current source.
+
+    Keep at most one map per kind on this repo instance, with no source text.
+    Preserve the extractor's first match even for duplicate qualified names.
+    """
+    maps = getattr(repo, "_span_maps", None)
+    digest = hashlib.sha256(source.encode("utf-8")).digest()
+    cached = maps.get(field) if maps is not None else None
+    if cached is not None and cached[:2] == (path, digest):
+        return cached[2].get(name)
+    spans: dict[str, str] = {}
+    for node in extract(path, source):
+        spans.setdefault(node.qualname, getattr(node, field))
+    if maps is not None:
+        maps[field] = (path, digest, spans)
+    return spans.get(name)
+
+
 def _current_fn_hash(repo: GitRepo, path: str, qualname: str | None) -> str | None:
     if not qualname:
         return None
@@ -22,10 +42,7 @@ def _current_fn_hash(repo: GitRepo, path: str, qualname: str | None) -> str | No
         source = repo.read_file(path)
     except FileNotFoundError:
         return None
-    for fn in extract_functions(path, source):
-        if fn.qualname == qualname:
-            return fn.fn_hash
-    return None
+    return _span_hash(repo, path, qualname, source, extract_functions, "fn_hash")
 
 
 def _current_class_hash(repo: GitRepo, path: str, qualname: str | None) -> str | None:
@@ -35,10 +52,7 @@ def _current_class_hash(repo: GitRepo, path: str, qualname: str | None) -> str |
         source = repo.read_file(path)
     except FileNotFoundError:
         return None
-    for cls in extract_classes(path, source):
-        if cls.qualname == qualname:
-            return cls.class_hash
-    return None
+    return _span_hash(repo, path, qualname, source, extract_classes, "class_hash")
 
 
 def _current_declaration_hash(repo: GitRepo, path: str, qualname: str | None) -> str | None:
@@ -48,10 +62,7 @@ def _current_declaration_hash(repo: GitRepo, path: str, qualname: str | None) ->
         source = repo.read_file(path)
     except FileNotFoundError:
         return None
-    for decl in extract_declarations(path, source):
-        if decl.qualname == qualname:
-            return decl.declaration_hash
-    return None
+    return _span_hash(repo, path, qualname, source, extract_declarations, "declaration_hash")
 
 
 def _current_config_hash(repo: GitRepo, path: str, qualname: str | None) -> str | None:
