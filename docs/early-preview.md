@@ -1,28 +1,28 @@
-# Early developer preview: rc9 and MCP stdio
+# Early developer preview: rc10 and MCP stdio
 
 TMF helps coding agents detect outdated source context and retain traceable
 code-chain understanding, so edits consider related callers and dependencies.
 
 For write interception during multi-agent work, use the [OpenClaw plugin from Git](../integrations/reflex/openclaw-plugin/README.md). This page covers the separately published Python package and MCP retrieval.
 
-## Install the rc9 preview
+## Install the rc10 preview
 
 Python 3.10+ and Git are required. Install the package in an isolated
 environment (POSIX shell):
 
 ```sh
 python3 -m venv .venv
-.venv/bin/python -m pip install 'true-memory-fragments[java]==0.1.0rc9'
+.venv/bin/python -m pip install 'true-memory-fragments[java]==0.1.0rc10'
 ```
 
-- [PyPI package](https://pypi.org/project/true-memory-fragments/0.1.0rc9/)
-- [Release assets and SHA256 checksums](https://github.com/kyle641320/true-memory-fragments/releases/tag/v0.1.0rc9)
-- [rc9 release notes](releases/0.1.0rc9.md)
+- [PyPI package](https://pypi.org/project/true-memory-fragments/0.1.0rc10/)
+- [Release assets and SHA256 checksums](https://github.com/kyle641320/true-memory-fragments/releases/tag/v0.1.0rc10)
+- [rc10 release notes](releases/0.1.0rc10.md)
 - [rc6 MCP Registry record and live publication status](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.kyle641320%2Ftrue-memory-fragments/versions/0.1.0-rc6)
 
-The explicit commands here use Python package `0.1.0rc9`. The separately
+The explicit commands here use Python package `0.1.0rc10`. The separately
 published MCP Registry entry and `server.json` still pin `0.1.0rc6`.
-Use the explicit package version below to run rc9 over stdio.
+Use the explicit package version below to run rc10 over stdio.
 
 **This installs the engine, not the Claude Code reflex.** A warmed index and MCP
 connection do not register `PreToolUse`; without that separate hook the agent
@@ -32,7 +32,7 @@ Run it after installation and after changing hook configuration; a successful st
 host fired the hook.
 
 For an existing reflex deployment, update the **whole** `integrations/reflex`
-directory from the rc9 source distribution or tag, including the hook, shared
+directory from the rc10 source distribution or tag, including the hook, shared
 claim selector and local-warm scripts. The engine-only wheel cannot update an
 old hook copy. Install the `[java]` extra in that hook's interpreter. Run a normal
 `tmf warm --repo /absolute/path/to/task-worktree` after upgrading: Java derivation
@@ -44,7 +44,7 @@ Do not equate a complete file index with complete semantic call-graph recall.
 With [uv](https://docs.astral.sh/uv/) installed, start the server directly:
 
 ```sh
-uvx --from 'true-memory-fragments[java]==0.1.0rc9' tmf mcp --repo /absolute/path/to/task-worktree
+uvx --from 'true-memory-fragments[java]==0.1.0rc10' tmf mcp --repo /absolute/path/to/task-worktree
 ```
 
 For clients using the common `mcpServers` JSON layout:
@@ -54,7 +54,7 @@ For clients using the common `mcpServers` JSON layout:
   "mcpServers": {
     "tmf-task": {
       "command": "uvx",
-      "args": ["--from", "true-memory-fragments[java]==0.1.0rc9", "tmf", "mcp", "--repo", "/absolute/path/to/task-worktree"],
+      "args": ["--from", "true-memory-fragments[java]==0.1.0rc10", "tmf", "mcp", "--repo", "/absolute/path/to/task-worktree"],
       "env": {"TMF_MODEL_COMMAND": ""}
     }
   }

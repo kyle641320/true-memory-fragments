@@ -102,7 +102,7 @@ The choice covers one attempt with that resulting file content, in that session 
 
 This tool is for OpenClaw block mode. Check that the agent can see `tmf_keep` (include it in any explicit tool allowlist). Hosts without the tool retain the existing retry rule. It does not override approval mode, missing sources, or unverified reads. A change to just the JS/TS target still follows the target-first rule above. TMF signals a change, not whether the decision is correct.
 
-### Interrupted work (after rc9)
+### Interrupted work (rc10)
 
 Reading a changed dependency is not the same as finishing a change to its caller.
 When a JS/TS import or Python cross-file check reports an older source fingerprint,
@@ -121,7 +121,7 @@ target and the required dependency versions must agree before release.
 Python implicit dependencies keep their previous digests until this verification.
 Java continues to use its existing dependency checks.
 
-This does not recover notices lost before the upgrade, make an entire checkout
+Finish outstanding writes before changing versions: rc9 cannot read rc10 work bindings, and rc10 cannot recover notices already lost by rc9. This feature does not make an entire checkout
 transactional, or coordinate concurrent gateway processes. An abandoned target
 can prompt again if reopened in the same session. Retain the state directory
 with the rest of the session's fingerprints.

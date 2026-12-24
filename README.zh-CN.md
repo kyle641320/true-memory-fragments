@@ -6,7 +6,7 @@ Agent A 读过商品价格，单位是美元。Agent B 随后把价格单位改�
 
 TMF 追踪 Agent 依赖的源码，检查这些源码后来有没有变。在上面的例子里，OpenClaw 插件能先拦住 A 的写入，指出需要重读的文件。Claude Code 钩子可在编辑前检查 Python 和 Java 文件，MCP 服务提供按需代码查询。
 
-**从 rc8 起支持目标文件检查。** 你完整读过一份 JS/TS 文件后，另一位 Agent 改了第 50 行。现在即使你只改第 10 行，OpenClaw 插件也会在写入前提醒。若只是目标文件变了，重读后仍可原样提交适用的修改。确认写入成功后，只更新你已有的依据。插件随 Git 源码和 PyPI 源码包提供，单独升级 Python wheel 不会替换插件。[升级说明和适用范围](docs/releases/0.1.0rc9.md)
+**从 rc8 起支持目标文件检查。** 你完整读过一份 JS/TS 文件后，另一位 Agent 改了第 50 行。现在即使你只改第 10 行，OpenClaw 插件也会在写入前提醒。若只是目标文件变了，重读后仍可原样提交适用的修改。确认写入成功后，只更新你已有的依据。插件随 Git 源码和 PyPI 源码包提供，单独升级 Python wheel 不会替换插件。[升级说明和适用范围](docs/releases/0.1.0rc10.md)
 
 **[本地演示](#本地演示) · [OpenClaw](integrations/reflex/openclaw-plugin/README.md) · [Claude Code](integrations/reflex/README.md#claude-code) · [MCP](docs/early-preview.md) · [完整评估](docs/validation/2026-12-18-reflex.md) · [English](README.md)**
 
@@ -21,7 +21,9 @@ A  放行    修改计算方式，写入 dollars = price / 100
 
 以上是未显式选择保留原稿时的脚本演示。TMF 能发现依赖发生变化，具体该怎么换算仍由 Agent 判断。
 
-**rc9 新增：保留原稿**：若依赖只改了注释，Agent 重读后认为无需修改，可调用 [`tmf_keep`](integrations/reflex/openclaw-plugin/README.md#keep-the-draft-after-a-dependency-change-rc9)，只传提醒里的 `notice` 编号，然后原样提交。不要求理由。信号本身不写文件，写入成功并核实后才更新提交凭证。再次变化会重新提醒。
+**rc10 新增：重启后仍能发现未完成的修改。** 重读变化的依赖，不等于目标文件已经写完。若 OpenClaw 中途重启，同一会话再次提交该目标时，只要依据仍有差异，就会重新提醒。升级或回退前请先完成手头的写入，详见[版本说明](docs/releases/0.1.0rc10.md)。
+
+**从 rc9 起支持保留原稿**：若依赖只改了注释，Agent 重读后认为无需修改，可调用 [`tmf_keep`](integrations/reflex/openclaw-plugin/README.md#keep-the-draft-after-a-dependency-change-rc9)，只传提醒里的 `notice` 编号，然后原样提交。不要求理由。信号本身不写文件，写入成功并核实后才更新提交凭证。再次变化会重新提醒。
 
 ## 真实模型被拦住以后，最后改对了吗？
 
@@ -56,7 +58,7 @@ node demo.cjs
 
 ## 接入和边界
 
-- [OpenClaw 接入指南](integrations/reflex/openclaw-plugin/README.md)列出了安装、仓库配置、验证和撤销步骤。单独安装 [PyPI rc9](https://pypi.org/project/true-memory-fragments/0.1.0rc9/) 或接入 MCP 不会开启写入拦截。
+- [OpenClaw 接入指南](integrations/reflex/openclaw-plugin/README.md)列出了安装、仓库配置、验证和撤销步骤。单独安装 [PyPI rc10](https://pypi.org/project/true-memory-fragments/0.1.0rc10/) 或接入 MCP 不会开启写入拦截。
 - [Claude Code 钩子](integrations/reflex/README.md)和 [MCP 查询](docs/early-preview.md)有各自的用途和覆盖范围。
 - Agent 必须能在当前工作区看到依赖变化。另一个分支尚未同步的改动、未观察到的输入、动态调用和绕过钩子的写入都可能漏掉。
 - 单个插件实例最多保留 4,096 个调用标识。长时间运行前请先了解[容量限制](integrations/reflex/openclaw-plugin/README.md#coverage-and-limits)。放行后仍要运行项目测试。

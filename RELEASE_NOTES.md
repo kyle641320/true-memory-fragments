@@ -1,5 +1,9 @@
 # True Memory Fragments release notes
 
+## Python 0.1.0rc10 · 2026-12-24
+
+[OpenClaw: recheck interrupted work after restart](docs/releases/0.1.0rc10.md)
+
 ## Python 0.1.0rc9 · 2026-12-23
 
 [OpenClaw: keep a reviewed draft without a forced rewrite](docs/releases/0.1.0rc9.md)

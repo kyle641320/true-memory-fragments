@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0rc10 · 2026-12-24
+
+- Keep a blocked caller's older JS/TS or Python dependency fingerprints across restarts. A reread or keep decision is not a confirmed write.
+- Retire restored bindings after verified writes; retain them for failures and missing receipts. See [upgrade and rollback boundaries](docs/releases/0.1.0rc10.md).
+
 ## 0.1.0rc9 · 2026-12-23
 
 - Add an explicit `tmf_keep` choice in the OpenClaw plugin after a verified dependency reread. No explanation or artificial rewrite is required.

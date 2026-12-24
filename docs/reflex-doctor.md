@@ -5,7 +5,7 @@ not register a reflex hook.** Without a host hook, TMF remains opt-in memory:
 the agent must remember to query it. Engine installation and reflex arming are
 separate deployment states.
 
-`tmf doctor` was introduced in **0.1.0rc5** and is included in **0.1.0rc6** through **0.1.0rc9**.
+`tmf doctor` was introduced in **0.1.0rc5** and is included in **0.1.0rc6** through **0.1.0rc10**.
 Older rc3/rc4 wheels do not include it; upgrade the engine in your chosen
 environment before using these commands. See the [installation guide](early-preview.md).
 
