@@ -7,7 +7,7 @@ import * as os from "node:os";
 import { fileURLToPath } from "node:url";
 
 import {workBasis,isScript,observedScript,refreshScript,rememberScript,pythonEdges,type PythonEdge,staleScripts} from "./script-dependencies.ts";
-import {patchTargets, projectedContent, projectedDraft, mutationPlan, matchesPostimages, type MutationPlan} from "./postimage.mjs";
+import {workspacePaths, patchTargets, projectedContent, projectedDraft, mutationPlan, matchesPostimages, type MutationPlan} from "./postimage.mjs";
 import {paginationInt, readWindow, verifiedPage, mutationReceipt} from "./receipts.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -70,7 +70,7 @@ function canonicalRepo(repo: RepoConfig): Required<RepoConfig> {
 export function resolveFile(params: Record<string, unknown>, cwd: string): string | undefined {
   const value = params.file_path || params.path || params.file || params.filePath || params.filepath;
   if (typeof value !== "string" || !value) return undefined;
-  return path.resolve(cwd, value);
+  return workspacePaths(cwd).resolve(value);
 }
 // Native apply_patch carries its target paths in the operation headers.
 function patchEvents(event:any):any[] {
@@ -253,6 +253,7 @@ function block(config:PluginConfig, code:string, pendingValue?:Pending): any {
     unchanged_java_use:"TMF [unchanged_java_use]: The proposed edit still contains a recorded use of the changed dependency on the affected call path. Reconsider that use before retrying.",
     source_changed:`TMF dual gate [source_changed]: source changed again after the collision/read; re-warm and Read the current exact source.`,
     missing:`TMF dual gate [missing]: a required source is missing or renamed. No rename is guessed; rediscover explicitly and re-establish TMF state.`,
+    workspace_changed:"TMF [workspace_changed]: The workspace root changed. Check the checkout and reload the plugin before continuing.",
     engine_error:`TMF dual gate [engine_error]: freshness could not be verified; retry later or inspect TMF state.`,
   };
   if (pendingValue && ["need_warm", "need_read", "source_changed"].includes(code) &&
@@ -996,14 +997,27 @@ const plugin={id:"tmf-reflex",register(api:any){
   const config:PluginConfig={...api.pluginConfig}; if(config.enabled===false)return;
   for(const repo of config.repos||[]) canonicalRepo(repo); // reject invalid configuration at registration
   const cwd=(()=>{try{return api.runtime.agent.resolveAgentWorkspaceDir(api.config)||process.cwd()}catch{return process.cwd()}})();
+  const workspace=workspacePaths(cwd).physical;
+  const managed=config.repos?.some(repo=>inside(canonicalRepo(repo).repoRoot,workspace));
+  const moved=()=>managed && workspacePaths(cwd).physical!==workspace;
   if (config.mode!=="approval" && typeof api.registerTool==="function" && config.repos?.length) {
     api.registerTool((ctx:HookContext)=>keepTool(config,ctx),{name:"tmf_keep"});
     keepEnabled.add(config);
   }
   api.on("before_prompt_build",async(event:any,ctx:any)=>{const session=sessionIdentity(ctx,event);if(session && typeof event.currentUserMessage==="string")currentTasks.set(session,event.currentUserMessage);});
-  api.on("before_tool_call",async(event:any,ctx:any)=>runPreToolUse(event,cwd,config,ctx));
-  api.on("after_tool_call",async(event:any,ctx:any)=>
-    runAfterToolCall(event,cwd,config,ctx,message=>api.logger?.debug?.(message)));
+  api.on("before_tool_call",async(event:any,ctx:any)=>{
+    if (touchTools.has(String(event.toolName||"").toLowerCase()) && moved()) return block(config,"workspace_changed");
+    return runPreToolUse(event,cwd,config,ctx);
+  });
+  api.on("after_tool_call",async(event:any,ctx:any)=>{
+    if (touchTools.has(String(event.toolName||"").toLowerCase()) && moved()) {
+      // A late or repeated receipt must not advance the old checkout.
+      const key=callKey(ctx,event);
+      if (key) { reads.delete(key); sourceAttempts.delete(key); mutations.delete(key); }
+      return;
+    }
+    runAfterToolCall(event,cwd,config,ctx,message=>api.logger?.debug?.(message));
+  });
   api.on("session_start",async(event:any)=>{for(const repo of config.repos||[]){const injection=runSessionStart(repo,config);if(injection)await api.session.workflow.enqueueNextTurnInjection({text:injection,placement:"prepend_context",metadata:{kind:"tmf_session_start_calibration"}})}});
   api.on("session_end",async(event:any,ctx:any)=>cleanupSession(event,ctx));
 }};

@@ -4,6 +4,27 @@ import {createHash} from 'node:crypto';
 import {parsePatchText, applyChunks, normalizeUpdateComparison} from './native/patch.mjs';
 import {editText} from './native/edit.mjs';
 
+// A workspace may be opened through a directory link. Translate that one
+// prefix in either direction; never dereference a tool-supplied path below it.
+// Keep the request (including patch text) unchanged for identity checks.
+export function workspacePaths(cwd) {
+  const logical = path.resolve(cwd);
+  let physical;
+  try { physical = fs.realpathSync(logical); }
+  catch { physical = logical; } // no usable alias for an absent workspace
+  const rebase = (file, from, to) => {
+    if (from === to) return file;
+    const rel = path.relative(from, file);
+    if (rel === '..' || rel.startsWith('..'+path.sep) || path.isAbsolute(rel)) return file;
+    return path.join(to, rel);
+  };
+  return {
+    physical,
+    resolve: name => rebase(path.resolve(logical, name), logical, physical),
+    reported: file => rebase(file, physical, logical),
+  };
+}
+
 function patchBody(params) { return params.input ?? params.patch ?? params.value; }
 export function patchTargets(params) {
   const body = patchBody(params);
@@ -35,16 +56,17 @@ function inRepo(root, file) {
   return file;
 }
 function patchResult(params, root, cwd, original = regularText) {
+  const workspace = workspacePaths(cwd);
   const virtual = new Map();
   const changed = new Set();
   const summary = {added:[],modified:[],deleted:[]};
   const note = (kind,file) => {
     changed.add(file);
-    const name = path.relative(cwd,file).split(path.sep).join('/');
+    const name = path.relative(workspace.physical,file).split(path.sep).join('/');
     if (!summary[kind].includes(name)) summary[kind].push(name);
   };
   const read = file => virtual.has(file) ? virtual.get(file) : original(file);
-  const resolve = name => inRepo(root, path.resolve(cwd,name));
+  const resolve = name => inRepo(root, workspace.resolve(name));
   for (const h of parsePatchText(patchBody(params)).hunks) {
     const file = resolve(h.path), before = read(file);
     if (h.kind === 'add') {
@@ -126,8 +148,10 @@ export function mutationPlan(tool, params, root, cwd, file, bases) {
     return plan(virtual,{summary,changed});
   }
   const content = projectedContent(tool,params,root,cwd,file,original);
-  return plan(new Map([[file,content]]),tool === 'edit'
-    ? {editCount:textEdits(params).length} : {created:!fs.existsSync(file)});
+  const metadata = tool === 'edit' ? {editCount:textEdits(params).length} : {created:!fs.existsSync(file)};
+  const reported = workspacePaths(cwd).reported(file);
+  if (reported !== file) metadata.workspaceTarget = reported;
+  return plan(new Map([[file,content]]),metadata);
 }
 
 export function matchesPostimages(root, expected) {

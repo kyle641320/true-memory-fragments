@@ -1,4 +1,8 @@
+export function workspacePaths(cwd:string): {
+  physical:string; resolve(name:string):string; reported(file:string):string;
+};
 export interface MutationPlan {
+  workspaceTarget?: string;
   expected: Map<string,string>;
   scripts?: Map<string,{before:string; after:string|null}>;
   summary?: {added:string[]; modified:string[]; deleted:string[]};

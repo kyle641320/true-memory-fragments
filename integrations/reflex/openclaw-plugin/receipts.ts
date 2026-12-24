@@ -128,6 +128,8 @@ export function mutationReceipt(tool:string, params:any, result:any, root:string
   const name=params.path ?? params.file_path, file=plan.expected.keys().next().value;
   if (!file || typeof name!=="string" || !name || /[\r\n]/.test(name)) return;
   const paths=details===undefined ? [name] : [name,file];
+  // The host reports its workspace spelling, even for a physical absolute input.
+  if (details!==undefined && plan.workspaceTarget) paths.push(plan.workspaceTarget);
   if (details!==undefined && !positiveChange(details,plan.created)) return;
   if (tool==="write" && typeof params.content==="string") {
     const bytes=Buffer.byteLength(params.content,"utf8");

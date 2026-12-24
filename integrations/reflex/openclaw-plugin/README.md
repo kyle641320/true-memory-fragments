@@ -71,6 +71,8 @@ These tests use private modules specific to that published build. Check the raw 
 
 The default state directory is `<repoRoot>/.tmf`. To store state elsewhere, specify an absolute `stateRoot` ending in `.tmf` under the repo entry. Keep state private and out of Git.
 
+**Linked workspace roots (rc10).** When the configured checkout is the host's workspace or below it, the plugin resolves the workspace directory before routing files. The tools can report the workspace path even when the request used the physical path. This maps the workspace prefix only, not arbitrary symlinks below it. Keep the root stable while the plugin is loaded. If the link changes, check which checkout you intend to use and reload the plugin before resuming. Verify the new checkout rather than carrying an old decision across the change.
+
 ## What the plugin can see
 
 The plugin examines tool arguments, returned text and local files. A TypeScript or JavaScript read must cover the whole file, possibly in verified pages at the same version, to record its fingerprint. Each reader has its own baseline.
