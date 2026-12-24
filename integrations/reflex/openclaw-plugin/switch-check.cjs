@@ -5,14 +5,19 @@ const fs = require('node:fs');
 const path = require('node:path');
 const hex = /^[0-9a-f]{64}$/;
 function inspect(root, direction) {
-  if (!['from-rc10','to-rc10'].includes(direction) || !root ||
+  if (!['from-rc10','to-rc10','to-prepare','to-active'].includes(direction) || !root ||
       !path.isAbsolute(root) || path.basename(root) !== '.tmf')
-    throw Error('Usage: node switch-check.cjs from-rc10|to-rc10 /physical/path/.tmf');
+    throw Error('Usage: node switch-check.cjs from-rc10|to-rc10|to-prepare|to-active /physical/path/.tmf');
   const counts = {work:0, pythonLegacy:0, pythonSource:0, script:0};
   const issues = new Set();
   function dir(file) {
     if (!fs.lstatSync(file).isDirectory() || fs.realpathSync(file)!==file) throw Error('directory');
     return fs.readdirSync(file);
+  }
+  function relative(file) {
+    return typeof file==='string' && file.length>0 && !path.isAbsolute(file) &&
+      path.normalize(file)===file && !/[\x00-\x1f]/.test(file) &&
+      !file.split(path.sep).some(x=>['','..','.','.tmf','.git','node_modules'].includes(x));
   }
   function check(kind, raw) {
     if (kind === 'script-observed') {
@@ -24,15 +29,19 @@ function inspect(root, direction) {
     if (!Array.isArray(items)) throw Error('format');
     if (kind === 'work-basis') {
       if (!items.length || !items.every(r=>Array.isArray(r) && r.length===2 &&
-          typeof r[0]==='string' && typeof r[1]==='string' && /^[a-f0-9]{40}$/.test(r[1])))
+          relative(r[0]) && typeof r[1]==='string' && /^[a-f0-9]{40}$/.test(r[1])))
         throw Error('work');
       counts.work++;
       return;
     }
+    const uses=new Set();
     for (const e of items) {
-      if (!e || typeof e.path!=='string' || !e.path.endsWith('.py') ||
+      if (!e || !relative(e.path) || !e.path.endsWith('.py') ||
+          (e.resource!==undefined && !relative(e.resource)) ||
+          (e.basis!==undefined && e.resource!==undefined) || uses.has(e.use) ||
           typeof e.qualname!=='string' || typeof e.use!=='string' || !hex.test(e.use) ||
           typeof e.digest!=='string' || !hex.test(e.digest)) throw Error('edge');
+      uses.add(e.use);
       if (e.basis === 'source-v1') counts.pythonSource++;
       else if (e.basis === undefined) counts.pythonLegacy++;
       else throw Error('unknown');
@@ -58,7 +67,10 @@ function inspect(root, direction) {
       }
     }
   } catch { issues.add('unreadable_or_unknown_state'); }
-  if (counts.work) issues.add('finish_or_isolate_pending_targets');
+  // The two staged builds consume exactly the same work-basis format.
+  // This never authorizes transferring live operations between processes.
+  const staged=direction==='to-prepare'||direction==='to-active';
+  if (counts.work && !staged) issues.add('finish_or_isolate_pending_targets');
   if (direction==='to-rc10') {
     if (counts.pythonSource) issues.add('rc10_cannot_check_source_v1');
     // Script keys are opaque. A JSON observation cannot be ruled out.
@@ -67,7 +79,7 @@ function inspect(root, direction) {
   return {direction, counts, issues:[...issues], status:issues.size?'stop':'no_known_format_conflict',
     inFlight:'not_checked', indexCompatibility:'not_checked', liveGateway:'not_checked',
     next:issues.size?'Keep this state and version. See SWITCH.md before changing versions.':
-      'Finish active writes, snapshot state and test a copy. Legacy hashes retain their original coverage.'};
+      'Drain tool calls, snapshot and test a copy. Recheck unfinished targets in their original sessions. No in-memory choices transfer.'};
 }
 module.exports={inspect};
 if (require.main===module) {

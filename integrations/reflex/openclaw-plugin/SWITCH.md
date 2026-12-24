@@ -1,30 +1,90 @@
-# Switching between rc10 and the source-v1 candidate
+# Staging source-v1 and JSON observations (unreleased)
 
-Stop new work, finish outstanding edits and wait for their receipts **on the
-current version**. Keep the same physical checkout, identity and state root.
-Run from this candidate for each configured physical state root, including
-external ones. No network, copying, migration, claim parsing or writes:
+This is a **rollback floor** for the OpenClaw reflex plugin, not a general
+index migration. Install one complete checkout at a time via the plugin
+**directory**. OpenClaw must select the package entry **rollout.ts**. A
+loader pointed straight at index.ts is the original active candidate engine,
+not a staged install. Do not update a custom loader by replacing its source
+files in place. Neither installing a wheel nor copying one TypeScript file
+switches the complete plugin.
 
-    node switch-check.cjs from-rc10 /absolute/project/.tmf
-    node switch-check.cjs to-rc10 /absolute/project/.tmf
+## Which build and which setting?
 
-Exit 1: invocation error. Exit 2: **stop**, do not replace the active plugin.
-Exit 0 only rules out known on-disk reflex format conflicts. It does not check
-active calls, in-memory choices, path identity, index validity or compatibility
-with pre-rc10 deployments. No known state is not evidence of a safe switch.
-Legacy Python hashes retain their prior coverage; no new reads are invented.
+| Package entry build | Per-repo sourceRollout | Effective behavior |
+| --- | --- | --- |
+| prepare-only | omitted, prepare, or active | prepare; active logs a warning |
+| opt-in | omitted or prepare | prepare |
+| opt-in | active | active for that repository only |
 
-* Resolve pending targets on the original version. If they cannot be resolved,
-  leave that version and state intact. Do not delete a record to get a green result.
-* rc10 cannot validate source-v1 edges. Script keys do not identify whether a
-  JSON leaf is involved, so downgrade warns on **any** script observations.
-  Finishing a write does not make the newer formats readable by rc10.
-* If incompatible, keep existing sessions pinned to their original environment
-  or postpone the switch. For a separate fresh checkout start new sessions
-  with a separate index and fresh reads. Do not share a writable state root.
-* Before any switch take a private, verified snapshot of the whole quiescent
-  state and configuration. Rehearse on an isolated copy. Preserve later source
-  changes and newer state separately. Never overlay a snapshot onto new work;
-  a snapshot cannot reconstruct reads or writes after it was taken.
-* Run the local host test and the live routing probe in README.md after switching.
-  No checker here intercepts a manual install or proves lossless rollback.
+Both modes check and update **already established** observations (including
+source-v1 Python and script JSON) with the same receipt, path and session
+rules. Neither replays an old tool call, keep decision or notice. Prepare
+does not start recording new JSON files or new Python source-v1 edges.
+It still tracks the original rc10 paths, including JS/TS, generated methods
+and selected resources. The option controls discovery, not whether a known
+dependency should be checked. Untagged structural hashes keep their meaning.
+
+Do not rely on retroactive protection: a JSON file first seen only in
+prepare needs a new complete read in active. Python needs verified reads
+and a successfully written caller in a warmed workspace. Unsupported dynamic
+dispatch, missing evidence and changes outside the tool hooks remain outside
+the guarantee. Neither build adds general filesystem locking.
+
+## Operator sequence
+
+1. Finish calls and drain delivery of their receipts on the **current**
+   binary. Stop new calls, use a single owner of each physical state root.
+   If you cannot account for a running write or its outcome, stop here.
+   For an unknown outcome inspect the actual files; never automatically retry.
+   Take a verified, private snapshot of the quiescent state and configuration.
+   Do not overwrite new work with an old snapshot.
+2. Run this checker from the staged checkout for **each** physical state
+   root, including external ones. Use the intended direction:
+
+       node switch-check.cjs from-rc10 /physical/repo/.tmf
+       node switch-check.cjs to-active /physical/repo/.tmf
+       node switch-check.cjs to-prepare /physical/repo/.tmf
+       node switch-check.cjs to-rc10 /physical/repo/.tmf
+
+   Exit 1 means invocation error. Exit 2 means **stop**; keep the working
+   system intact and isolate or resolve the conflict. Never delete evidence
+   to obtain a green result. Exit 0 rules out known reflex format conflicts
+   only. The checker is read-only; it does not establish which binaries,
+   live calls, session identities, source trees or retrieval indexes are
+   present. It cannot intercept manual installs. A new empty checkout with
+   no recognized state is not a verified migration.
+3. For **rc10 → prepare-only**, finish unresolved targets on rc10 first.
+   Verify the staged pair in an isolated checkout before using either one.
+   Keep the physical project path, session identity and state root stable;
+   only the plugin checkout changes. Use the [route probe](README.md#prove-routing-separately-candidate)
+   to verify source_rollout=prepare. Check paths and real file operations.
+4. Once every writer can consume the new evidence, install the opt-in
+   build. Merge "sourceRollout":"active" into only the chosen object
+   in plugins.entries.tmf-reflex.config.repos. Reload after draining calls.
+   Check source_rollout=active and exercise the relevant read/write paths.
+5. To stop discovery, set the repo to prepare. To **roll back the binary**,
+   return to the prepare-only build, which caps even a leftover active
+   setting. Remove the active setting too before a future upgrade. Repeat
+   steps 1 and 2 for each transition. The staged pair can carry recognized
+   on-disk unfinished bases after the calls have drained. Resume in the
+   original session. On retry, compare again, reread if prompted and choose
+   again. A new notice number is expected. No transfer of a live call.
+6. Do **not** fall back to stock rc10 to work around a shared defect.
+   It cannot validate source-v1; opaque script keys cannot rule out JSON.
+   Even after a successful write rc10 may miss the next JSON change.
+   Pause affected operations and repair forward if the shared reader is
+   broken. Independent new projects can use separate state and fresh reads.
+
+## Rehearse the exact pair
+
+From the opt-in plugin directory, with dependencies installed **in both**
+checkouts and the [host test prerequisites](README.md#test-the-published-hosts-tools):
+
+    TMF_OPENCLAW_ROOT=/absolute/openclaw PYTHON=python3 npm run --silent check:transition -- /absolute/prepare/integrations/reflex/openclaw-plugin
+
+This launches fourteen local processes, comparing continuous active operation
+against active → prepare-only → active → prepare-only in separate temporary Git projects.
+It checks host directory discovery and tool dispatch, including an explicit
+negative control (a simulated success without a write), a second change
+while rolled back, resumption after re-upgrade, an accepted but unsubmitted choice and digest checks. It never
+activates a production gateway. Pass only trusted plugin and host paths.

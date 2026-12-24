@@ -588,7 +588,10 @@ def observe(root, rel, expected, reads, previous, *, protocols=True, basis=None)
     """The OpenClaw adapter requests source-v1. Untagged structural
     observations retain their historical digest format, never reinterpreted.
     """
-    source = basis == 'source-v1' and protocols
+    # When discovery is off, an existing source-v1 direct call must still
+    # participate in the signature set or a successful retry drops its basis.
+    source = basis == 'source-v1' and (protocols or any(
+        item.get('basis') == 'source-v1' for item in previous))
     data = _read(root, rel)
     if not data or _hash(data) != expected:
         return previous

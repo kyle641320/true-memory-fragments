@@ -4,6 +4,18 @@
 
 Use this developer preview when one coding agent may change source another has read. It works where the caller can see the changed dependency on disk. It does not sync separate worktrees or watch branches on a remote.
 
+## Two-stage installation (unreleased)
+
+Directory installs now use **rollout.ts**. Both staged builds default to
+**prepare**: existing evidence stays enforced; new JSON and Python source-v1
+observations are off. The **opt-in** build accepts `"sourceRollout":"active"`
+on an individual repository entry. The **prepare-only** build ignores such
+an opt-in with a warning. Verify the route before relying on this policy.
+See [the staging and rollback guide](SWITCH.md) for the two-build test.
+Do not use a direct link to the active development engine `index.ts` for
+this procedure. The demo and ten local contract checks exercise that engine,
+not the effective policy in your installed configuration.
+
 ## Try it without a gateway
 
 Use Git, Node.js 24 with npm, and Python 3.10+ with `python3` on PATH. Start at the repository root.
@@ -234,7 +246,7 @@ Only a refusal containing **TMF [route_v1]** and the exact 32 hex digits
 demonstrates this hook received the call and matched one configured repo.
 A missing file error, a generic refusal or an echo of the name proves nothing.
 The read does not create a file or update the basis. An existing file is read
-normally. Check mode and keep registration. claims_dir is only a presence hint:
+normally. Check mode, keep registration and the effective `source_rollout`. claims_dir is only a presence hint:
 it proves neither index freshness nor Python/Java coverage. This is not a
 write test. Verify a real stale write separately in a disposable checkout using
 the same installed entry and routing configuration before relying on it.

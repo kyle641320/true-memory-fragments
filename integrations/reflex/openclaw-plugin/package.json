@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "check:transition": "node tests/transition.mjs",
     "check:local": "node preflight.cjs",
     "test": "node --test --test-concurrency=1 tests/*.test.cjs",
     "test:host": "node --test --test-concurrency=1 tests/host/*.test.mjs",
@@ -17,6 +18,6 @@
   "dependencies": {
     "typescript": "^5.7.0"
   },
-  "openclaw": {"extensions": ["./index.ts"]},
+  "openclaw": {"extensions": ["./rollout.ts"]},
   "license": "MIT"
 }

@@ -17,7 +17,8 @@ const mutationTools = new Set(["edit", "write", "apply_patch"]);
 const DEFAULT_TTL_MS = 30 * 60 * 1000;
 const MAX_REASON = 1800;
 
-export interface RepoConfig { repoRoot: string; stateRoot?: string; }
+type SourceRollout = "prepare" | "active";
+export interface RepoConfig { repoRoot: string; stateRoot?: string; sourceRollout?: SourceRollout; }
 export interface PluginConfig { enabled?: boolean; mode?: "block"|"approval"; python?: string; tmfRoot?: string; repos?: RepoConfig[]; pendingTtlMs?: number; }
 interface HookContext { agentId?: string; sessionKey?: string; sessionId?: string; runId?: string; toolCallId?: string; }
 interface StalePath { stored_blob?:string|null; path: string; implicit?: PythonEdge & {current:string|null}; qualname?: string; current_source_blob: string|null; anchor?: {line_start?: number|null; line_end?: number|null; reliable?: boolean}; }
@@ -65,7 +66,10 @@ function canonicalPath(value:string):string {
 function canonicalRepo(repo: RepoConfig): Required<RepoConfig> {
   const stateRoot=canonicalPath(repo.stateRoot || path.join(repo.repoRoot, ".tmf"));
   if (path.basename(stateRoot)!==".tmf") throw new Error("TMF state_root_error: stateRoot must resolve to a directory named .tmf");
-  return {repoRoot: canonicalPath(repo.repoRoot), stateRoot};
+  // This field is not part of repoKey: both modes own the very same evidence.
+  const sourceRollout=repo.sourceRollout===undefined ? "active" : repo.sourceRollout;
+  if (sourceRollout!=="prepare" && sourceRollout!=="active") throw Error("Invalid sourceRollout");
+  return {repoRoot: canonicalPath(repo.repoRoot), stateRoot, sourceRollout};
 }
 export function resolveFile(params: Record<string, unknown>, cwd: string): string | undefined {
   const value = params.file_path || params.path || params.file || params.filePath || params.filepath;
@@ -733,7 +737,11 @@ function recordSource(key:string, event:any, config:PluginConfig, target:NonNull
     if(isScriptInput(target.file)) {
       if(!ranges) {
         const digest=crypto.createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest("hex");
-        rememberScript(canonicalRepo(target.repo).stateRoot,session,target.rel,digest);
+        const {stateRoot,sourceRollout}=canonicalRepo(target.repo);
+        // Freeze discovery, NOT comparison or verified rereads. Lookup is
+        // domain-separated by state, session and path, never by rollout mode.
+        if (isScript(target.file) || sourceRollout==="active" || observedScript(stateRoot,session,target.rel))
+          rememberScript(stateRoot,session,target.rel,digest);
       }
       return false;
     }
@@ -747,7 +755,8 @@ function recordSource(key:string, event:any, config:PluginConfig, target:NonNull
       // Cold workspaces have no file gate. Do not mint a new protocol
       // dependency the not_warmed hook would be unable to check next time.
       const edges=inspectPython(config,{root,rel:target.rel,expected:attempt.expected,
-        protocols:fs.existsSync(path.join(state,"claims")),basis:"source-v1",
+        protocols:target.repo.sourceRollout==="active" && fs.existsSync(path.join(state,"claims")),
+        basis:"source-v1",
         reads:Object.fromEntries(entries.slice(-64)),previous});
       if(edges && (edges.length || previous.length)) {
         // Inspection can run out of process. Commit only after every sibling
@@ -920,7 +929,7 @@ export function runPreToolUse(event:any,cwd:string,config:PluginConfig,ctx:HookC
     if (probe && !fs.lstatSync(file,{throwIfNoEntry:false})) {
       const claims=fs.existsSync(path.join(stateRoot,"claims"))?"present":"absent";
       return {block:true,blockReason:"TMF [route_v1] "+probe[1]+" mode="+(config.mode||"block")+
-        " keep="+keepEnabled.has(config)+" claims_dir="+claims+"; route only, not a verified write"};
+        " keep="+keepEnabled.has(config)+" claims_dir="+claims+" source_rollout="+canonicalRepo(repo).sourceRollout+"; route only, not a verified write"};
     }
   }
   const request:Preparation={identity:key,candidates:[],restored:[]};
@@ -1008,9 +1017,17 @@ export function runSessionStart(repo:RepoConfig,config:PluginConfig):string|unde
   const proc=spawnSync(config.python||"python3",[path.join(integrationRoot,"hooks","session_start.py"),"--repo",path.resolve(repo.repoRoot),"--state-root",stateRoot,"--json"],{encoding:"utf8"});
   if(proc.status!==0)return undefined; try{return JSON.parse(proc.stdout).injection||undefined}catch{return undefined}
 }
-const plugin={id:"tmf-reflex",register(api:any){
+function register(api:any,build:"prepare-only"|"opt-in"|"engine"){
   const config:PluginConfig={...api.pluginConfig}; if(config.enabled===false)return;
-  for(const repo of config.repos||[]) canonicalRepo(repo); // reject invalid configuration at registration
+  // Snapshot the policy once. A late receipt must not pick up a live flag flip.
+  if (config.repos) config.repos=config.repos.map(repo=>{
+    canonicalRepo(repo); // validate before applying a build ceiling
+    const requested=repo.sourceRollout ?? (build==="engine"?"active":"prepare");
+    const sourceRollout=build==="prepare-only"?"prepare":requested;
+    if (requested!==sourceRollout)
+      api.logger?.warn?.("TMF prepare-only build: sourceRollout=active capped at prepare");
+    return {...repo,sourceRollout};
+  });
   const cwd=(()=>{try{return api.runtime.agent.resolveAgentWorkspaceDir(api.config)||process.cwd()}catch{return process.cwd()}})();
   const workspace=workspacePaths(cwd).physical;
   const managed=config.repos?.some(repo=>inside(canonicalRepo(repo).repoRoot,workspace));
@@ -1035,5 +1052,10 @@ const plugin={id:"tmf-reflex",register(api:any){
   });
   api.on("session_start",async(event:any)=>{for(const repo of config.repos||[]){const injection=runSessionStart(repo,config);if(injection)await api.session.workflow.enqueueNextTurnInjection({text:injection,placement:"prepend_context",metadata:{kind:"tmf_session_start_calibration"}})}});
   api.on("session_end",async(event:any,ctx:any)=>cleanupSession(event,ctx));
-}};
-export default plugin;
+}
+export function packagedPlugin(build:"prepare-only"|"opt-in") {
+  return {id:"tmf-reflex",register(api:any){register(api,build);}};
+}
+// Backwards-compatible raw engine for existing direct embeddings, not the
+// staged installation. Install the package entry (rollout.ts), not this file.
+export default {id:"tmf-reflex",register(api:any){register(api,"engine");}};

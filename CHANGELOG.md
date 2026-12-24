@@ -2,6 +2,8 @@
 
 ## Unreleased · OpenClaw preview
 
+- Stage new OpenClaw observations behind a per-repository switch. Both package builds default to prepare. The prepare-only rollback floor continues checking previous JSON and Python source evidence; it is not stock rc10. See [switching](integrations/reflex/openclaw-plugin/SWITCH.md).
+
 - CLI text retrieval and both MCP retrieval/context services can return up to five source_notices (source_changed, source_missing_here, not_checked, no_match). They describe the retrieval window, not the entire repository. Missing here does not prove deletion elsewhere. A short context may keep only the status. No obsolete claim body is returned as a notice.
 - Add a read-only [switch check](integrations/reflex/openclaw-plugin/SWITCH.md), a live route probe and an optional [Lean reference model](integrations/reflex/lean/README.md).
 
