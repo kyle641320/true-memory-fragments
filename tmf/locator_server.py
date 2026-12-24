@@ -13,7 +13,7 @@ from .assist import ASSIST_SYSTEM_POLICY, AssistProvider, AssistProviderError, d
 from .explain import explain_claim, full_view, thin_view
 from .freshness import check_freshness
 from .git import GitRepo
-from .retrieve import retrieve_text, reverse_callers, reverse_readers, reverse_writers
+from .retrieve import compact_context, source_fields, retrieve_text, reverse_callers, reverse_readers, reverse_writers
 from .readonly_store import ReadOnlyStore
 from .stale_slice import plan_stale_slice
 
@@ -136,7 +136,8 @@ class McpService:
         return {
             "query": result.query,
             "view": "thin",
-            "coverage": "complete" if self._warm_complete() else "partial",
+            "coverage": "complete" if self._warm_complete() and not source_fields(result) else "partial",
+            **source_fields(result),
             "claims": [self._locator_view(explain_claim(self.repo, item.claim, store=self.store)) for item in nodes],
             "source_fallback_paths": fallback_paths,
             "source_fallback_count": fallback_count,
@@ -210,7 +211,7 @@ class McpService:
                         relations.append({"for": claim.id, "kind": kind, "items": items[:5], "coverage": "partial"})
         relations.sort(key=lambda relation: (str(relation.get("for")), str(relation.get("kind"))))
         fallback_paths, fallback_count = self._fallback_summary(result.source_fallback)
-        return {"question": str(question), "view": "thin_context", "coverage": "complete" if self._warm_complete() else "partial", "truncated": False, "max_chars": max_chars, "claims": claims, "relations": relations, "source_fallback_paths": fallback_paths, "source_fallback_count": fallback_count}
+        return {"question": str(question), "view": "thin_context", "coverage": "complete" if self._warm_complete() and not source_fields(result) else "partial", **source_fields(result), "truncated": False, "max_chars": max_chars, "claims": claims, "relations": relations, "source_fallback_paths": fallback_paths, "source_fallback_count": fallback_count}
 
     def tmf_context(self, question: str, max_chars: int | None = None) -> dict[str, Any]:
         budget = max(180, int(max_chars)) if max_chars is not None else 3000
@@ -237,7 +238,7 @@ class McpService:
         payload["claims"] = packed
         while encode(payload) > budget and payload.get("question"):
             payload["question"] = payload["question"][:-10]
-        return payload
+        return compact_context(payload, budget)
 
     @staticmethod
     def _assist_error(code: str, message: str) -> dict[str, str]:

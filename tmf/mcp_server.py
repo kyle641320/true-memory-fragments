@@ -9,7 +9,7 @@ from typing import Any, Callable
 from .explain import explain_claim, full_view, thin_view
 from .freshness import check_freshness
 from .git import GitRepo
-from .retrieve import retrieve_text, reverse_callers, reverse_readers, reverse_writers, reverse_subtypes, reverse_implementors
+from .retrieve import compact_context, source_fields, retrieve_text, reverse_callers, reverse_readers, reverse_writers, reverse_subtypes, reverse_implementors
 from .store import Store
 from .warm import warm_is_complete, warm_repo
 from .index import EDGE_ENDPOINT_FIELDS
@@ -106,7 +106,8 @@ class McpService:
         return {
             "query": result.query,
             "view": "thin",
-            "coverage": "complete" if warm_is_complete(self.repo.root) else "partial",
+            "coverage": "complete" if warm_is_complete(self.repo.root) and not source_fields(result) else "partial",
+            **source_fields(result),
             "claims": [thin_view(explain_claim(self.repo, item.claim)) for item in result.claims],
             "source_fallback_paths": sorted(result.source_fallback),
             "gaps": result.gaps or [],
@@ -165,7 +166,7 @@ class McpService:
         relation_budget = 3 if max_chars <= 3000 else 8
         relations = self._bounded_relations([item.claim for item in result.claims], edge_budget=relation_budget)
         relations.sort(key=lambda r: (str(r.get("for")), str(r.get("kind"))))
-        return {"question": str(question), "view": "thin_context", "coverage": "complete" if warm_is_complete(self.repo.root) and not result.gaps else "partial", "truncated": False, "max_chars": max_chars, "claims": claims, "relations": relations, "source_fallback_paths": sorted(result.source_fallback), "gaps": result.gaps or []}
+        return {"question": str(question), "view": "thin_context", "coverage": "complete" if warm_is_complete(self.repo.root) and not result.gaps and not source_fields(result) else "partial", **source_fields(result), "truncated": False, "max_chars": max_chars, "claims": claims, "relations": relations, "source_fallback_paths": sorted(result.source_fallback), "gaps": result.gaps or []}
 
     def _bounded_relations(self, seeds: list[Any], edge_budget: int) -> list[dict[str, Any]]:
         """Expose only existing fresh one-hop edges; never infer a chain."""
@@ -284,7 +285,8 @@ class McpService:
         minimal = {"question": str(question), "view": "thin_context", "coverage": "partial", "truncated": True, "max_chars": budget, "claims": [], "relations": [], "source_fallback_paths": []}
         while size(minimal) > budget and minimal.get("question"):
             minimal["question"] = minimal["question"][:-10]
-        return minimal
+        minimal.update({k: payload[k] for k in ("source_notices",) if k in payload})
+        return compact_context(minimal, budget)
 
     def tmf_warm(self, path: str | None = None) -> dict[str, Any]:
         # Optional path is accepted only as a repo-root containment check. Warming remains

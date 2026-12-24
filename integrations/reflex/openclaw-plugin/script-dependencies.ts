@@ -8,6 +8,8 @@ import type * as TS from "typescript";
 const load = createRequire(import.meta.url);
 const sha = (text:string) => createHash("sha256").update(text).digest("hex");
 export const isScript = (file:string) => /\.(?:[cm]?[jt]s|[jt]sx)$/i.test(file);
+// JSON can be an observed leaf, never an executable module to traverse.
+export const isScriptInput = (file:string) => isScript(file) || file.endsWith(".json");
 const local = (root:string, file:string) => {
   const rel = path.relative(root,file);
   return !!rel && !path.isAbsolute(rel) && !rel.split(path.sep).some(p=>["..","node_modules",".git",".tmf"].includes(p));
@@ -83,8 +85,10 @@ export function staleScripts(root:string,state:string,session:string,target:stri
     const [file,source]=queue.shift()!;
     for(const spec of specifiers(ts,file,source)) {
       if(seen.size>=128)break;
-      const dep=ts.resolveModuleName(spec,file,options,host).resolvedModule?.resolvedFileName;
-      if(!dep || seen.has(dep) || !isScript(dep) || !regular(root,dep))continue;
+      // No package/declaration fallback for data, and no computed imports.
+      const dep=spec.endsWith(".json") ? path.resolve(path.dirname(file),spec)
+        : ts.resolveModuleName(spec,file,options,host).resolvedModule?.resolvedFileName;
+      if(!dep || seen.has(dep) || !isScriptInput(dep) || !regular(root,dep))continue;
       seen.add(dep);
       const rel=path.relative(root,dep).split(path.sep).join("/"), record=path.join(dir,sha(rel));
       const size=fs.statSync(dep).size;
@@ -97,13 +101,13 @@ export function staleScripts(root:string,state:string,session:string,target:stri
         if(/^[0-9a-f]{40}$/.test(observed) && observed!==blob)stale.push({path:rel,stored_blob:observed,current_source_blob:blob});
       }
       // Traversing a helper reveals edges only. It is never a Read receipt.
-      queue.push([dep,bytes.toString("utf8")]);
+      if (isScript(dep)) queue.push([dep,bytes.toString("utf8")]);
     }
   }
   return stale;
 }
 
-export interface PythonEdge { use:string; path:string; qualname:string; digest:string; resource?:string }
+export interface PythonEdge { use:string; path:string; qualname:string; digest:string; basis?:"source-v1"; resource?:string }
 export function pythonEdges(state:string,session:string,rel:string):PythonEdge[] {
   const dir=observations(state,session,"python-observed"), file=path.join(dir,sha(rel));
   if (!regular(state,file) || fs.statSync(file).size>131072) return [];
@@ -111,7 +115,7 @@ export function pythonEdges(state:string,session:string,rel:string):PythonEdge[]
   const safe=(s:string)=>typeof s==="string" && !path.isAbsolute(s) && !/[\x00-\x1f]/.test(s) && path.normalize(s)===s && local(state,path.resolve(state,s));
   return Array.isArray(values) ? values.filter(e=>e && safe(e.path) && e.path.endsWith(".py") &&
     typeof e.qualname==="string" && /^[a-f0-9]{64}$/.test(e.digest) && /^[a-f0-9]{64}$/.test(e.use) &&
-    (e.resource===undefined || safe(e.resource))) : [];
+    (e.basis===undefined || e.basis==="source-v1") && (e.resource===undefined || safe(e.resource))) : [];
 }
 
 

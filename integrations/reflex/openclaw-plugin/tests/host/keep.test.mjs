@@ -267,3 +267,191 @@ for (const tool of ['edit','apply_patch']) {
     assert.match(await call('write',{path:target,content:revision+'// next\n'}),/Successfully wrote/);
   });
 }
+
+test('verified Python protocol: caller-specific, partial reread, keep and a new change',async t=>{
+  const {cwd,call,save,disk,run,confirmed}=fixture(t);
+  const dep='storage.py',target='summary.py';
+  const src='class Bucket:\n    def __len__(self):\n        return 5\n\n    def other(self):\n        return 8\n';
+  const base='from storage import Bucket\ndef size():\n    return len(Bucket())\n';
+  const draft=base+'\ndef left():\n    return size() - 2\n';
+  const params={path:target,content:draft};
+  save(dep,src);
+  run(python,path.join(root,'integrations/reflex/scripts/local_warm.py'),cwd,dep,'--state-root',path.join(cwd,'.tmf'));
+  await call('read',{path:dep,offset:2,limit:2});
+  await call('write',{path:target,content:base});
+  assert.equal(disk(target),base);
+  await call('write',{path:dep,content:src.replace('5','7')},'b');
+  const msg=await call('write',params);
+  assert.match(msg,/storage\.py/);
+  const id=notice(msg);
+  assert.equal(disk(target),base);
+  await call('read',{path:dep},'b');
+  assert.equal(await call('tmf_keep',{notice:id}),false);
+  await call('read',{path:dep,offset:5,limit:2});
+  assert.equal(await call('tmf_keep',{notice:id}),false);
+  await call('read',{path:dep,offset:2,limit:2});
+  assert.equal(await call('tmf_keep',{notice:id}),true);
+  assert.equal(disk(target),base);
+  assert.match(await call('write',params),/Successfully wrote/);
+  assert.equal(disk(target),draft);
+  assert.equal(tmf.debugState().pending,0);
+  assert.equal(confirmed.filter(s=>s.includes('cleared 1 pending')).length,1);
+  const next=draft.replace('- 2','- 3');
+  await call('write',{path:dep,content:src.replace('5','7').replace('8','9')},'b');
+  assert.match(await call('write',{path:target,content:next}),/Successfully wrote/);
+  // The peer's earlier change to other() can itself prompt a notice. Never
+  // treat an attempted peer edit as a new upstream version without a receipt.
+  const change={path:dep,content:src.replace('5','33')};
+  assert.equal(disk(dep),src.replace('5','7').replace('8','9'));
+  const peer=await call('write',change,'b');
+  if (!peer.startsWith('Successfully wrote')) {
+    const peerNotice=notice(peer);
+    assert.equal(await call('read',{path:dep},'b'),src.replace('5','7').replace('8','9'));
+    assert.equal(await call('tmf_keep',{notice:peerNotice},'b'),true);
+    assert.match(await call('write',change,'b'),/Successfully wrote/);
+  }
+  assert.equal(disk(dep),change.content);
+  assert.match(await call('write',{path:target,content:draft}),/storage\.py/);
+  assert.equal(disk(target),next);
+});
+
+test('protocol discovery cannot make an unwarmed Python workspace unusable',async t=>{
+  const {call,save,disk}=fixture(t);
+  const src='class Packet:\n    def __str__(self):\n        return "text"\n';
+  const first='from packet import Packet\ndef display():\n    return str(Packet())\n';
+  save('packet.py',src);
+  await call('read',{path:'packet.py'});
+  assert.match(await call('write',{path:'ui.py',content:first}),/Successfully wrote/);
+  const next=first+'\ndef prefix(): return display() + "!"\n';
+  assert.match(await call('write',{path:'ui.py',content:next}),/Successfully wrote/);
+  assert.equal(disk('ui.py'),next);
+});
+
+test('protocol: old evidence survives reset, but the unsent keep decision does not',async t=>{
+  const {cwd,call,save,disk,run}=fixture(t);
+  const src='class Latch:\n    def __contains__(self, key):\n        return False\n';
+  const first='from gate import Latch\ndef check(key):\n    return key in Latch()\n';
+  const params={path:'app.py',content:first+'\ndef available(): return check(1)\n'};
+  save('gate.py',src);
+  run(python,path.join(root,'integrations/reflex/scripts/local_warm.py'),cwd,'gate.py','--state-root',path.join(cwd,'.tmf'));
+  await call('read',{path:'gate.py'});
+  await call('write',{path:'app.py',content:first});
+  save('gate.py',src.replace('False','True'));
+  const firstId=notice(await call('write',params));
+  await call('read',{path:'gate.py'});
+  assert.equal(await call('tmf_keep',{notice:firstId}),true);
+  assert.equal(disk('app.py'),first);
+  tmf.resetState();
+  assert.equal(await call('tmf_keep',{notice:firstId}),false);
+  const nextId=notice(await call('write',params));
+  assert.notEqual(nextId,firstId);
+  assert.equal(disk('app.py'),first);
+  await call('read',{path:'gate.py'});
+  assert.equal(await call('tmf_keep',{notice:nextId}),true);
+  assert.match(await call('write',params),/Successfully wrote/);
+  assert.equal(disk('app.py'),params.content);
+  tmf.resetState();
+  assert.match(await call('write',{path:'app.py',content:params.content.replace('check(1)','check(2)')}),/Successfully wrote/);
+});
+
+for(const kind of ['protocol','direct']) {
+  test('source basis '+kind+': a note is a change, a confirmed write resolves it, another note re-arms',async t=>{
+    const {cwd,call,save,disk,run}=fixture(t);
+    const dep='units.py', dest='cart.py';
+    const source=kind==='protocol'?'class Cost:\n    def __len__(self):\n        return 12  # 单位：元\n':'def price():\n    return 12  # 单位：元\n';
+    const first=kind==='protocol'?'from units import Cost\ndef subtotal():\n    return len(Cost())\n':'from units import price\ndef subtotal():\n    return price()\n';
+    const draft=first+'\ndef total(): return subtotal()+1\n';
+    const change={path:dest,content:draft};
+    save(dep,source);
+    run(python,path.join(root,'integrations/reflex/scripts/local_warm.py'),cwd,dep,'--state-root',path.join(cwd,'.tmf'));
+    await call('read',{path:dep});
+    assert.match(await call('write',{path:dest,content:first}),/Successfully wrote/);
+    await call('write',{path:dep,content:source.replace('元','分')},'b');
+    assert.equal(disk(dep),source.replace('元','分'));
+    const reason=await call('write',change),id=notice(reason);
+    assert.match(reason,/units\.py/);assert.equal(disk(dest),first);
+    await call('read',{path:dep},'b');
+    assert.equal(await call('tmf_keep',{notice:id}),false);
+    await call('read',{path:dep});
+    assert.equal(await call('tmf_keep',{notice:id}),true);
+    assert.equal(disk(dest),first);
+    assert.match(await call('write',change),/Successfully wrote/);
+    assert.equal(disk(dest),draft);assert.equal(tmf.debugState().pending,0);
+    tmf.resetState();
+    const next=draft.replace('+1','+2');
+    assert.match(await call('write',{path:dest,content:next}),/Successfully wrote/);
+    assert.match(await call('write',{path:dep,content:source.replace('元','厘')},'b'),/Successfully wrote/);
+    assert.match(await call('write',change),/need_read/);assert.equal(disk(dest),next);
+  });
+}
+
+for(const indirect of [false,true]) {
+  test('data basis: '+(indirect?'helper':'direct')+' JSON exact read, changed bytes, explicit keep, restart',async t=>{
+    const {cwd,call,save,disk}=fixture(t);
+    const name='codes.json',before='{\n  "EUR": 1\n}\n',after=before.replace('1','2');
+    const client='export const prev = 0;\n', file='view.ts';
+    const content=indirect?"import labels from './codes.cjs';\nexport const n = labels.EUR;\n":
+      "import codes from './codes.json';\nexport const n = codes.EUR;\n";
+    const req={path:file,content};
+    save(name,before);save(file,client);
+    if(indirect)save('codes.cjs',"module.exports=require('./codes.json');\n");
+    await call('read',{path:name,offset:1,limit:1});
+    await call('read',{path:name,offset:2,limit:2});
+    await call('write',{path:name,content:after},'b');
+    assert.equal(disk(name),after);
+    const msg=await call('write',req);
+    assert.match(msg,/codes\.json/);assert.equal(disk(file),client);
+    const first=notice(msg);
+    await call('read',{path:name,offset:1,limit:1});
+    await call('read',{path:name},'b');
+    assert.equal(await call('tmf_keep',{notice:first}),false);
+    await call('read',{path:name,offset:2,limit:2});
+    assert.equal(await call('tmf_keep',{notice:first}),true);
+    assert.equal(disk(file),client);
+    tmf.resetState();
+    assert.equal(await call('tmf_keep',{notice:first}),false);
+    const second=notice(await call('write',req));
+    await call('read',{path:name});
+    assert.equal(await call('tmf_keep',{notice:second}),true);
+    assert.match(await call('write',req),/Successfully wrote/);
+    assert.equal(disk(file),content);
+    const next=content+'// next\n';
+    assert.match(await call('write',{path:file,content:next}),/Successfully wrote/);
+    await call('write',{path:name,content:after.replace('2','  2')},'b');
+    assert.equal(disk(name),after.replace('2','  2'));
+    assert.match(await call('write',req),/need_read/);assert.equal(disk(file),next);
+  });
+}
+test('data basis: no synthetic read, cross-version page join, dynamic or unrelated dependency',async t=>{
+  const {call,save,disk}=fixture(t);
+  const dep='config.json', file='ui.js', v1='{\n "tax": 1\n}\n', v2=v1.replace('1','2');
+  const direct="const a = require('./config.json');module.exports=a.tax;\n";
+  save(dep,v1);
+  await call('read',{path:dep,offset:1,limit:1});
+  save(dep,v2);
+  await call('read',{path:dep,offset:2,limit:2});
+  save(dep,v1);
+  assert.match(await call('write',{path:file,content:direct}),/Successfully wrote/);
+  await call('read',{path:dep});
+  save(dep,v2);
+  for(const content of ["const a = require('./config'+'.json');\n","export const tag = 8;\n"]){
+    assert.match(await call('write',{path:file,content}),/Successfully wrote/);
+    assert.equal(disk(file),content);
+  }
+  assert.match(await call('write',{path:file,content:direct}),/need_read/);
+  assert.notEqual(disk(file),direct);
+});
+
+test('route probe: current host hook without creating a file or read basis',async t=>{
+  const {cwd,call,save}=fixture(t);
+  const nonce='a'.repeat(32), file='.tmf-route-'+nonce+'.txt';
+  const before=fs.readdirSync(cwd);
+  const msg=await call('read',{path:file});
+  assert.ok(msg.includes('TMF [route_v1] '+nonce+' mode=block keep=true claims_dir=absent'),msg);
+  assert.deepEqual(fs.readdirSync(cwd),before);
+  assert.equal(tmf.debugState().pending,0);
+  save(file,'real content');
+  assert.match(await call('read',{path:file}),/real content/);
+  const cfg={repos:[{repoRoot:cwd}]};
+  assert.equal(tmf.runPreToolUse({toolName:'read',params:{path:path.join(sandbox,file)}},cwd,cfg),undefined);
+});

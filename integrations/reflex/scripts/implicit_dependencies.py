@@ -1,7 +1,7 @@
-"""Two bounded Python use edges. Never import or execute workspace code.
+"""Bounded Python use edges. Never import or execute workspace code.
 
-At confirmed write time join the caller to a fully Read generator or to a
-Read loader and the specific on-disk file it selects. Persist no source text.
+At confirmed write time bind a caller to a verified protocol implementation,
+generator, or loader and its selected file. Persist no source text.
 """
 from __future__ import annotations
 
@@ -83,7 +83,7 @@ def _switches(proto):
     return {group, 'cmp', proto.strip('_')}
 
 
-def _uses(tree, rel, rows=None):
+def _uses(tree, rel, rows=None, *, direct=False):
     counts, imports, assignments = _bindings(tree, Path(rel))
     classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)
                and counts[n.name] == 1 and len(n.decorator_list) == 1}
@@ -122,7 +122,195 @@ def _uses(tree, rel, rows=None):
             origin = _origin(dec, imports)
             if origin:
                 yield ('method', origin, proto, name, enabled)
+    yield from _protocol_uses(tree, rel, rows, counts, imports, direct)
 
+
+# Syntax patterns, not runtime dispatch: no descriptor evaluation, imports or
+# speculation about a factory's return type. Unknown cases remain uncovered.
+_BUILTINS = {'str': '__str__', 'len': '__len__', 'iter': '__iter__',
+             'list': '__iter__', 'tuple': '__iter__', 'sorted': '__iter__'}
+
+
+def _operation(n, global_names, local):
+    if (isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+            and n.func.id in _BUILTINS and len(n.args) == 1 and not n.keywords
+            and not global_names[n.func.id] and not local[n.func.id]):
+        return n.args[0], _BUILTINS[n.func.id]
+    if isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Load):
+        return n.value, '__getitem__'
+    if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add):
+        return n.left, '__add__'
+    if (isinstance(n, ast.Compare) and len(n.ops) == 1
+            and isinstance(n.ops[0], (ast.In, ast.NotIn))):
+        return n.comparators[0], '__contains__'
+    if isinstance(n, ast.For) or (isinstance(n, ast.comprehension) and not n.is_async):
+        return n.iter, '__iter__'
+
+
+def _protocol_uses(tree, rel, rows, counts, imports, direct):
+    """Scan changed functions and direct local calls, not every name in the module."""
+    if '*' in counts:
+        return
+    kinds = (ast.FunctionDef, ast.AsyncFunctionDef)
+    functions = {n.name: n for n in tree.body if isinstance(n, kinds)
+                 and counts[n.name] == 1 and not n.decorator_list}
+    todo = [fn for fn in functions.values() if rows is None or
+            not rows.isdisjoint(range(fn.lineno, fn.end_lineno + 1))]
+    visited, calls = set(), {}
+    module_writes = _attribute_writes(tree)
+    for fn in todo:
+        if fn in visited:
+            continue
+        visited.add(fn)
+        local, aliases, assignments = _bindings(fn, Path(rel))
+        if '*' in local:
+            continue
+        scope = {k: v for k, v in imports.items() if not local[k]}
+        scope.update(aliases)
+        local_writes = _attribute_writes(fn)
+        for node in _names(fn):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and not local[node.func.id] and node.func.id in functions):
+                todo.append(functions[node.func.id])
+            if direct and isinstance(node, ast.Call):
+                declared = _origin(node.func, scope)
+                if declared:
+                    yield 'imported', declared
+            operation = _operation(node, counts, local)
+            if not operation:
+                continue
+            obj, name = operation
+            line = obj.lineno
+            # Follow only single, unconditional assignments before this use.
+            while isinstance(obj, ast.Name) and obj.id in assignments:
+                obj = assignments[obj.id]
+                if obj is None or obj.lineno >= line:
+                    obj = None
+                    break
+                line = obj.lineno
+            if not isinstance(obj, ast.Call):
+                continue
+            origin = _origin(obj.func, scope)
+            if not origin or any(isinstance(a, ast.Starred) for a in obj.args):
+                continue
+            if any(k.arg is None for k in obj.keywords):
+                continue
+            ref = _ref(obj.func)
+            if _replaced(local_writes, ref, name) or _replaced(module_writes, ref, name):
+                continue
+            # Call shapes distinguish optional factory branches, not memories.
+            shapes = calls.setdefault((origin, name), set())
+            shapes.add((len(obj.args), tuple(sorted(k.arg for k in obj.keywords))))
+    for (origin, name), shapes in calls.items():
+        yield 'protocol', origin, name, shapes
+
+
+def _attribute_writes(scope):
+    writes = set()
+    for node in _names(scope):
+        if isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
+            writes.add((_ref(node.value), node.attr))
+        if (isinstance(node, ast.Call) and _ref(node.func) in ('setattr', 'delattr')
+                and len(node.args) >= 2):
+            writes.add((_ref(node.args[0]), _text(node.args[1])))
+    return writes
+
+
+def _replaced(writes, name, method):
+    return any((name, attr) in writes for attr in (None, method, '__new__'))
+
+
+def _allocates_instance(cls, names, file, shapes):
+    """Reject factory-style __new__. This is not general type inference."""
+    new = _definition(cls, '__new__')
+    if not new or new.decorator_list:
+        return False
+    args = new.args.posonlyargs + new.args.args
+    local, _, _ = _bindings(new, Path(file))
+    if not args or local[args[0].arg] != 1:
+        return False
+
+    def direct(ret):
+        call = ret.value
+        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                and call.func.attr == '__new__' and call.args and _ref(call.args[0]) == args[0].arg):
+            return False
+        owner = call.func.value
+        if isinstance(owner, ast.Name):
+            return owner.id == 'object' and not names['object'] and not local['object']
+        return (isinstance(owner, ast.Call) and _ref(owner.func) == 'super'
+                and not owner.args and not owner.keywords and not names['super'] and not local['super'])
+
+    returns = [n for n in _names(new) if isinstance(n, ast.Return)]
+    if returns and all(direct(n) for n in returns):
+        return True
+    # A common factory chooses a different class only for a supplied option.
+    # Follow one literal 'if option is None' arm, and only for an omitted
+    # parameter with an explicit None default. Never evaluate caller values.
+    body = list(new.body)
+    if body and isinstance(body[0], ast.Expr) and _text(body[0].value) is not None:
+        body = body[1:]
+    if not body or not isinstance(body[0], ast.If):
+        return False
+    branch = body[0]
+    cond = branch.test
+    if not (isinstance(cond, ast.Compare) and len(cond.ops) == 1
+            and isinstance(cond.left, ast.Name) and isinstance(cond.ops[0], ast.Is)
+            and isinstance(cond.comparators[0], ast.Constant) and cond.comparators[0].value is None
+            and len(branch.body) == 1 and isinstance(branch.body[0], ast.Return)
+            and direct(branch.body[0])):
+        return False
+    defaults = dict(zip([arg.arg for arg in reversed(args)], reversed(new.args.defaults)))
+    option = cond.left.id
+    return (isinstance(defaults.get(option), ast.Constant) and defaults[option].value is None
+            and any(option not in keys and option not in [a.arg for a in args[:arity + 1]]
+                    for arity, keys in shapes))
+
+
+def _protocol_target(src, origin, name, shapes):
+    """Direct local class or an explicit single base; no MRO guesses."""
+    try:
+        return _find_method(src, src.resolve(origin, ast.ClassDef), name, shapes)
+    except (OSError, SyntaxError, ValueError, RecursionError, RuntimeError):
+        # An unrelated, unread module may be mid-edit. It must not erase
+        # observations for other verified modules or manufacture a collision.
+        return None
+
+
+def _find_method(src, item, name, shapes):
+    for _ in range(6):
+        if not item:
+            return
+        rel, tree, cls = item
+        if cls.decorator_list or cls.keywords:
+            return
+        names, imports, _ = src.cache[rel][1]
+        if rel not in src.writes:
+            src.writes[rel] = _attribute_writes(tree)
+        if _replaced(src.writes[rel], cls.name, name):
+            return
+        members, _, _ = _bindings(cls, Path(rel))
+        if members['__new__'] and (members['__new__'] != 1 or not
+                _allocates_instance(cls, names, rel, shapes)):
+            return
+        if members[name]:
+            method = _definition(cls, name)
+            if members[name] == 1 and method and not method.decorator_list:
+                return rel, cls.name + '.' + name, method
+            return
+        if len(cls.bases) != 1:
+            return
+        base = cls.bases[0]
+        imported = _origin(base, imports)
+        if imported:
+            item = src.resolve(imported, ast.ClassDef)
+        elif isinstance(base, ast.Name) and names[base.id] == 1:
+            parent = _definition(tree, base.id, ast.ClassDef)
+            if not parent or parent.lineno >= cls.lineno:
+                return
+            item = rel, tree, parent
+        else:
+            return
 
 
 def _definition(tree, name, kind=ast.FunctionDef):
@@ -133,6 +321,7 @@ class _Sources:
     """Resolve explicit local re-exports. Only covered definitions can be anchors."""
     def __init__(self, root, reads):
         self.root, self.reads, self.cache = root, reads, {}
+        self.writes, self.data = {}, {}
 
     def module(self, rel):
         if rel not in self.cache and len(self.cache) < 16:
@@ -140,6 +329,8 @@ class _Sources:
             if not data:
                 return
             tree = ast.parse(data)
+            # Same bounded snapshot as the syntax and Read witness. Never persisted.
+            self.data[rel] = data
             self.cache[rel] = (tree, _bindings(tree, Path(rel)), _hash(data))
         return self.cache.get(rel)
 
@@ -148,7 +339,7 @@ class _Sources:
         return seen and self.cache[rel][2] == seen['sha'] and any(
             lo <= node.lineno and node.end_lineno <= hi for lo, hi in seen['pages'])
 
-    def resolve(self, origin):
+    def resolve(self, origin, kind=ast.FunctionDef):
         for _ in range(6):
             module, _, name = origin.rpartition('.')
             if not module or not all(x.isidentifier() for x in module.split('.')):
@@ -159,10 +350,10 @@ class _Sources:
             if not item:
                 return
             tree, (counts, imports, _), _ = item
-            if counts[name] != 1:
+            if counts[name] != 1 or (kind is ast.ClassDef and '*' in counts):
                 return
             if name not in imports:
-                fn = _definition(tree, name)
+                fn = _definition(tree, name, kind)
                 if fn:
                     return rel, tree, fn
                 return
@@ -364,6 +555,8 @@ def _resources(src, entry, key):
 
 
 def _signature(use):
+    if use[0] == 'protocol':
+        use = use[:3]  # never persist argument details, only origin and protocol
     return _hash(json.dumps(use, ensure_ascii=True).encode())
 
 
@@ -371,15 +564,57 @@ def _function_hash(fn):
     return _hash(ast.dump(fn).encode())
 
 
-def observe(root, rel, expected, reads, previous):
+def _span_hash(data, node):
+    # Use full physical lines, NOT ast.get_source_segment: the latter drops
+    # trailing comments. No semantic or whitespace filter. No line-number salt.
+    lines = data.splitlines(keepends=True)
+    return _hash(b"".join(lines[node.lineno - 1:node.end_lineno]))
+
+
+def _bound_target(src, use):
+    if use[0] == 'protocol':
+        return _protocol_target(src, *use[1:])
+    try:
+        entry = src.resolve(use[1])
+        if entry:
+            rel, tree, fn = entry
+            if not fn.decorator_list and '*' not in src.cache[rel][1][0]:
+                return rel, fn.name, fn
+    except (OSError, SyntaxError, ValueError, RecursionError, RuntimeError):
+        return None
+
+
+def observe(root, rel, expected, reads, previous, *, protocols=True, basis=None):
+    """The OpenClaw adapter requests source-v1. Untagged structural
+    observations retain their historical digest format, never reinterpreted.
+    """
+    source = basis == 'source-v1' and protocols
     data = _read(root, rel)
     if not data or _hash(data) != expected:
         return previous
     src = _Sources(root, reads)
-    uses = dict((_signature(u), u) for u in _uses(ast.parse(data), rel))
+    uses = dict((_signature(u), u) for u in _uses(ast.parse(data), rel, direct=source))
     # Do not renew existing memories merely because the caller was rewritten.
     records = {x['use']: x for x in previous if x['use'] in uses}
     for sig, use in list(uses.items())[:64]:
+        if use[0] in ('protocol', 'imported'):
+            if not protocols:
+                continue
+            target = _bound_target(src, use)
+            if not target:
+                continue
+            path, name, method = target
+            prior = records.get(sig)
+            if prior and (prior['path'], prior['qualname']) == (path, name):
+                continue
+            records.pop(sig, None)
+            if src.covered(path, method):
+                if source:
+                    records[sig] = dict(use=sig, path=path, qualname=name, basis=basis,
+                                        digest=_span_hash(src.data[path], method))
+                else:
+                    records[sig] = dict(use=sig, path=path, qualname=name, digest=_function_hash(method))
+            continue
         if sig in records:
             continue
         entry = src.resolve(use[1])
@@ -404,7 +639,13 @@ def _current(root, item):
     data = _read(root, resource or item['path'], 4*2**20)
     if resource:
         return _hash(data) if data is not None else None
-    fn = data and _definition(ast.parse(data), item['qualname'])
+    tree = data and ast.parse(data)
+    owner, _, name = item['qualname'].rpartition('.')
+    if tree and owner:
+        tree = _definition(tree, owner, ast.ClassDef)
+    fn = tree and _definition(tree, name)
+    if fn and item.get('basis') == 'source-v1':
+        return _span_hash(data, fn)
     return _function_hash(fn) if fn else None
 
 
@@ -417,16 +658,31 @@ def stale(root, rel, projected, records):
     except (SyntaxError, ValueError, RecursionError):
         return []
     rows = changed_rows(root, rel, projected)
-    uses = {_signature(u) for u in _uses(tree, rel, rows)}
+    direct = any(x.get('basis') == 'source-v1' for x in records)
+    uses = {_signature(u): u for u in _uses(tree, rel, rows, direct=direct)}
+    src = _Sources(root, {})
     out = []
     for item in records:
         if item['use'] not in uses:
             continue
         resource = item.get('resource')
-        digest = _current(root, item)
+        use = uses[item['use']]
+        if use[0] in ('protocol', 'imported'):
+            # A different receiver is not evidence about the old declaration.
+            target = _bound_target(src, use)
+            if not target or target[:2] != (item['path'], item['qualname']):
+                continue
+            if item.get('basis') == 'source-v1':
+                digest = _span_hash(src.data[item['path']], target[2])
+                reason = 'observed source text changed'
+            else:
+                digest = _function_hash(target[2])
+                reason = 'Python protocol implementation changed'
+        else:
+            digest = _current(root, item)
+            reason = 'selected resource changed' if resource else 'generated method changed'
         if digest != item['digest']:
-            out.append(dict(path=item['path'], qualname=item['qualname'],
-                            details=['selected resource changed' if resource else 'generated method changed'],
+            out.append(dict(path=item['path'], qualname=item['qualname'], details=[reason],
                             implicit={**item, 'current': digest}))
     return out
 
@@ -439,7 +695,8 @@ if __name__ == '__main__':
         sys.exit(0)
     try:
         result = observe(Path(req['root']).resolve(), req['rel'], req['expected'],
-                         req['reads'], req['previous'])
+                         req['reads'], req['previous'], protocols=req.get('protocols', True),
+                         basis=req.get('basis'))
     except (OSError, SyntaxError, ValueError, RecursionError):
         result = req['previous']
     print(json.dumps(result))

@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import re
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +37,59 @@ class RetrieveResult:
     claims: list[RetrievedClaim]
     source_fallback: dict[str, str]
     gaps: list[str] | None = None
+    source_notices: list[dict[str, str]] = field(default_factory=list)
+
+
+def source_fields(result: RetrieveResult) -> dict[str, Any]:
+    """Additive surface: no duplicate payload on the ordinary fresh path."""
+    notices = getattr(result, 'source_notices', None)
+    return {"source_notices": notices} if notices else {}
+
+
+def compact_context(payload: dict[str, Any], budget: int) -> dict[str, Any]:
+    """Keep a reason even if paths and the original question do not fit."""
+    import json
+    def fits(x):
+        return len(json.dumps(x, ensure_ascii=False, sort_keys=True)) <= budget
+
+    if fits(payload):
+        return payload
+    out = {"view": "thin_context", "coverage": "partial", "truncated": True,
+           "claims": [], "relations": []}
+    notices = payload.get("source_notices", [])
+    if notices:
+        first = notices[0]
+        out["source_notices"] = [first]
+        if not fits(out):
+            out["source_notices"] = [{"status": first["status"]}]
+    for key in ("max_chars", "question"):
+        if key in payload and fits({**out, key: payload[key]}):
+            out[key] = payload[key]
+    return out
+
+
+def _notice_for_binding(binding, reasons: list[str]) -> dict[str, str] | None:
+    # Reuse freshness diagnostics, not a second parse or a guess from HEAD.
+    # A file-level notice is not an assertion about every function in it.
+    path = binding.path
+    relevant = [x for x in reasons if x.startswith(path + ":")]
+    if not relevant:
+        return None
+    if (not path or len(path) > 240 or Path(path).is_absolute() or
+            ".." in Path(path).parts or "\\" in path or any(ord(c) < 32 for c in path)):
+        return {"status": "not_checked"}
+    if path + ": missing" in relevant:
+        status = "source_missing_here"
+    elif any(x.endswith((" mismatch", " missing")) for x in relevant):
+        status = "source_changed"
+    else:
+        status = "not_checked"
+    result = {"status": status, "path": path}
+    name = binding.qualname
+    if (binding.fn_hash and name and len(name) <= 160 and
+            all(part.isidentifier() for part in name.split("."))):
+        result["qualname"] = name
+    return result
 
 
 def _fresh_item(repo: GitRepo, claim: Claim) -> RetrievedClaim:
@@ -175,17 +228,49 @@ def retrieve_text(repo_root: str | Path, query: str, limit: int = 5, *, use_mode
     # file, class, method and contract claim with the same vocabulary; allowing
     # that one path to consume the retrieval window hides equally relevant
     # workflow/impact anchors elsewhere in the repository.
-    ranked = _diversify_paths(scored, limit)
-    for claim in ranked:
-        freshness = check_freshness(repo, claim)
+    notices: list[dict[str, str]] = []
+
+    def report(notice):
+        if notice not in notices:
+            notices.append(notice)
+
+    def current(claim):
+        # The final delivery check matters too: files can change after ranking.
         if _is_unverified_foreign(claim):
             gaps.append("unverified_foreign_claim_omitted_refresh_required")
-            continue
-        if not freshness.fresh and claim.bindings:
-            path = claim.bindings[0].path
-            if Path(repo.root / path).exists():
+            report({"status": "not_checked"})
+            return False
+        try:
+            verdict = check_freshness(repo, claim)
+        except (OSError, UnicodeError, SyntaxError):
+            gaps.append("source_check_unavailable")
+            report({"status": "not_checked"})
+            return False
+        if verdict.fresh:
+            return True
+        gaps.append("stale_lexical_claim_omitted_refresh_required")
+        found = False
+        for binding in claim.bindings:
+            notice = _notice_for_binding(binding, verdict.stale_bindings)
+            if notice:
+                report(notice)
+                found = True
+        if not found:
+            report({"status": "not_checked"})
+        return False
+
+    def fallback(path):
+        try:
+            if path not in source and (repo.root / path).is_file():
                 source[path] = repo.read_file(path)
-            gaps.append("stale_lexical_claim_omitted_refresh_required")
+        except (OSError, UnicodeError):
+            report({"status": "not_checked"})
+
+    ranked = _diversify_paths(scored, limit)
+    for claim in ranked:
+        if not current(claim):
+            if claim.bindings and not _is_unverified_foreign(claim):
+                fallback(claim.bindings[0].path)
             continue
         if claim.id not in seen_ids:
             seen_ids.add(claim.id)
@@ -221,13 +306,19 @@ def retrieve_text(repo_root: str | Path, query: str, limit: int = 5, *, use_mode
     if len(claims) < limit and embedding_configured:
         _add_embedding_seed_expansion(repo, store, query, semantic_candidates, claims, seen_ids, limit)
 
-    retrieved = [_fresh_item(repo, claim) for claim in claims]
-    for claim in claims:
-        for binding in claim.bindings:
-            if binding.path not in source and Path(repo.root / binding.path).exists():
-                source[binding.path] = repo.read_file(binding.path)
+    retrieved = [RetrievedClaim(c, True, "fresh") for c in claims if current(c)]
+    for item in retrieved:
+        for binding in item.claim.bindings:
+            fallback(binding.path)
+    if candidate_ids is None:
+        report({"status": "not_checked"})
+    elif not retrieved and not notices:
+        report({"status": "no_match"})
+    # A missing file or named anchor is more useful than a generic file gap.
+    notices.sort(key=lambda n: ("qualname" not in n, "path" not in n))
     return RetrieveResult(
         query=query,
+        source_notices=notices[:5],
         claims=retrieved,
         source_fallback=source,
         gaps=(

@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "check:local": "node preflight.cjs",
     "test": "node --test --test-concurrency=1 tests/*.test.cjs",
     "test:host": "node --test --test-concurrency=1 tests/host/*.test.mjs",
     "build": "tsc --noEmit",

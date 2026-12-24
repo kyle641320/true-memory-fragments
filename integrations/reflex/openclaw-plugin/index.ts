@@ -6,7 +6,7 @@ import * as crypto from "node:crypto";
 import * as os from "node:os";
 import { fileURLToPath } from "node:url";
 
-import {workBasis,isScript,observedScript,refreshScript,rememberScript,pythonEdges,type PythonEdge,staleScripts} from "./script-dependencies.ts";
+import {workBasis,isScript,isScriptInput,observedScript,refreshScript,rememberScript,pythonEdges,type PythonEdge,staleScripts} from "./script-dependencies.ts";
 import {workspacePaths, patchTargets, projectedContent, projectedDraft, mutationPlan, matchesPostimages, type MutationPlan} from "./postimage.mjs";
 import {paginationInt, readWindow, verifiedPage, mutationReceipt} from "./receipts.ts";
 
@@ -377,7 +377,7 @@ function mergePages(pages:[number,number][],page:[number,number]):[number,number
   return merged;
 }
 function supportsReadRecovery(file:string):boolean {
-  return file.endsWith(".java") || file.endsWith(".py") || isScript(file);
+  return file.endsWith(".java") || file.endsWith(".py") || isScriptInput(file);
 }
 function finishSourceRead(active:Pending,rel:string,text:string,digest:string,result:any,params:Record<string,unknown>,config:PluginConfig):void {
   const page=verifiedPage(result,params,text);
@@ -390,7 +390,7 @@ function finishSourceRead(active:Pending,rel:string,text:string,digest:string,re
   if (!required.every(item=>pages.some(([start,end])=>
     coversAnchor({offset:start,limit:end-start+1},item,count)))) return;
   const file=path.join(active.collision.canonical_repo_root,rel);
-  if(isScript(rel)) {
+  if(isScriptInput(rel)) {
     if(blobSha(file)===digest) {
       rememberScript(active.collision.canonical_state_root,active.session,rel,digest);
       active.observed.add(rel);
@@ -529,7 +529,7 @@ function checkTarget({event,file,repo}:RoutedTarget,cwd:string,config:PluginConf
     if (candidates.length) { reads.set(identity!,candidates); return undefined; }
     // Script observations are exclusively from the paired Read result. The
     // Python file-claim hook has no JS/TS language and cannot validate them.
-    if (hasPending || file.endsWith(".py") || isScript(file)) return undefined;
+    if (hasPending || file.endsWith(".py") || isScriptInput(file)) return undefined;
   }
 
   if (active && dependencyMatch(active,toolName,file)) {
@@ -697,7 +697,7 @@ function observation(config:PluginConfig,repo:RepoConfig,record:any):any {
 }
 function sourceTarget(event:any,cwd:string,config:PluginConfig){
   const file=resolveFile(event.params||{},cwd);if(!file)return;
-  const scriptRead=isScript(file) && String(event.toolName||"").toLowerCase()==="read";
+  const scriptRead=isScriptInput(file) && String(event.toolName||"").toLowerCase()==="read";
   const python=file.endsWith(".py") && (event.toolName==="read" || mutationTools.has(String(event.toolName).toLowerCase()));
   if (python && (canonicalPath(file)!==file || (fs.existsSync(file) && (!fs.statSync(file).isFile() || fs.statSync(file).size>1048576)))) return;
   if(!scriptRead && !python && (path.extname(file)!==".java" || !process.env.TMF_JAVA_CLASSPATH))return;
@@ -725,12 +725,12 @@ function recordSource(key:string, event:any, config:PluginConfig, target:NonNull
     const count=source.split("\n").length-(source.endsWith("\n")?1:0);
     sourcePages.delete(id);
     const complete=pages[0][0]===1 && pages[0][1]>=count;
-    if(!complete || !isScript(target.file)) {
+    if(!complete || !isScriptInput(target.file)) {
       if(sourcePages.size>=RECEIPT_IDENTITY_CAPACITY) sourcePages.delete(sourcePages.keys().next().value!);
       sourcePages.set(id,{session,sha:attempt.expected,pages});
     }
     if(target.file.endsWith(".py") || !complete) ranges=pages;
-    if(isScript(target.file)) {
+    if(isScriptInput(target.file)) {
       if(!ranges) {
         const digest=crypto.createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest("hex");
         rememberScript(canonicalRepo(target.repo).stateRoot,session,target.rel,digest);
@@ -744,7 +744,10 @@ function recordSource(key:string, event:any, config:PluginConfig, target:NonNull
       const entries=verifiedSources(session,attempt.scope,".py",target.rel);
       const previous=effectiveEdges(state,session,target.rel,pending.get(pendingKey(session,target.repo,target.file)));
       if(!entries.length && !previous.length) return false;
+      // Cold workspaces have no file gate. Do not mint a new protocol
+      // dependency the not_warmed hook would be unable to check next time.
       const edges=inspectPython(config,{root,rel:target.rel,expected:attempt.expected,
+        protocols:fs.existsSync(path.join(state,"claims")),basis:"source-v1",
         reads:Object.fromEntries(entries.slice(-64)),previous});
       if(edges && (edges.length || previous.length)) {
         // Inspection can run out of process. Commit only after every sibling
@@ -908,12 +911,24 @@ export function runPreToolUse(event:any,cwd:string,config:PluginConfig,ctx:HookC
   const key=callKey(ctx,event);
   const error=reserveIdentity(key,tool,ctx.sessionId??event.sessionId);
   if (error || !key) return identityBlock(error||"identity_missing_or_mismatched");
+  // Explicit read-only diagnostic, after normal routing and call identity.
+  // Never synthesize read evidence or intercept a real file.
+  if (tool==="read" && targets.length===1) {
+    const {file,repo}=targets[0];
+    const {repoRoot,stateRoot}=canonicalRepo(repo);
+    const probe=/^\.tmf-route-([0-9a-f]{32})\.txt$/.exec(path.relative(repoRoot,file));
+    if (probe && !fs.lstatSync(file,{throwIfNoEntry:false})) {
+      const claims=fs.existsSync(path.join(stateRoot,"claims"))?"present":"absent";
+      return {block:true,blockReason:"TMF [route_v1] "+probe[1]+" mode="+(config.mode||"block")+
+        " keep="+keepEnabled.has(config)+" claims_dir="+claims+"; route only, not a verified write"};
+    }
+  }
   const request:Preparation={identity:key,candidates:[],restored:[]};
   const bases=new Map<string,string>();
   if (mutationTools.has(tool)) {
     const session=JSON.parse(key)[0] as string;
     for (const {file,repo} of targets) {
-      if (!isScript(file)) continue;
+      if (!isScriptInput(file)) continue;
       try {
         const {repoRoot,stateRoot}=canonicalRepo(repo);
         const rel=path.relative(repoRoot,file).split(path.sep).join("/");

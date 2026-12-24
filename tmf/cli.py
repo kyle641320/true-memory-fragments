@@ -9,7 +9,7 @@ from .feedback import apply_feedback
 from .explain import explain_claim, full_view, render_reviewer_text, thin_view
 from .freshness import check_freshness
 from .git import GitRepo
-from .retrieve import refresh_path, retrieve_path, retrieve_text, reverse_callers
+from .retrieve import source_fields, refresh_path, retrieve_path, retrieve_text, reverse_callers
 from .warm import warm_repo
 from .contract_warm import warm_contracts
 from .batch_warm import batch_warm
@@ -45,6 +45,7 @@ def cmd_retrieve(args: argparse.Namespace) -> int:
         "view": "thin",
         "claims": [_claim_thin_view(repo, item.claim) for item in result.claims],
         "source_fallback_paths": list(result.source_fallback.keys()),
+        **source_fields(result),
         "gaps": result.gaps or [],
         "next_steps": {
             "explain": "tmf explain <claim-id> --repo <repo>",

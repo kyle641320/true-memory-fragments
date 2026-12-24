@@ -16,6 +16,28 @@ node demo.cjs
 
 [The demo](demo.cjs) creates a temporary Git repository. Two scripted sessions call the real before and after callbacks with simulated tool results. Look for `need_read`, `stale_retry`, `ALLOWED` and then `CONFIRMED`. Both refusals must leave the target absent. The demo checks the revised file and pending state separately. It needs no API credentials, model or gateway. It does not change your OpenClaw configuration.
 
+### Local readiness check (unreleased)
+
+After installing the plugin dependencies above, point this command at a **trusted**
+OpenClaw 2026.12.17 package directory. It runs the package's real file tools in
+temporary Git projects. It does not contact a model, load your Gateway settings,
+write your project, or verify which plugin your Gateway has activated.
+
+```sh
+TMF_OPENCLAW_ROOT=/absolute/path/to/node_modules/openclaw PYTHON=python3 npm run --silent check:local
+```
+
+- Exit 0 / `host_verified`: all ten named JS and Python checks passed, including
+  Write, Edit, Apply Patch, reread, explicit keep and another source change.
+  This is evidence about these local fixtures only. Java is not in this check.
+- Exit 2: a prerequisite was missing or the host version was not tested.
+  Exit 1: a selected check failed or did not return a passing result.
+- Before deployment, verify the live plugin entry, tool registration, workspace
+  and index separately. Resolve pending edits before switching versions. Back up
+  code, configuration and the matching state together. A rollback to rc10 cannot
+  interpret the new protocol bindings; do not count on recovering a pending
+  protocol notice by downgrading.
+
 ## Run the full plugin tests
 
 The demo above works without Java. The full test suite also exercises a Java project, so it needs a JDK (tested with 17) and TMF's Python Java parser extra. From the same plugin directory after `npm ci`, use a virtual environment. On macOS or Linux, run
@@ -142,7 +164,7 @@ The older bare Edit acknowledgement without a session UUID, native Read metadata
 | Path | What to expect |
 | --- | --- |
 | TypeScript and JavaScript | The plugin follows supported static relative imports, re-exports and literal relative `require` calls from projected file contents. Traversal is local and bounded. Reading an intermediate import during analysis does not count as an agent read. |
-| Python | The file gate uses warmed claims. The plugin can also track supported receivers and cross-file calls. Do not rely on it for implicit language behavior. |
+| Python | The file gate uses warmed claims. Supported receivers, cross-file calls and a limited set of [protocol uses](#python-protocol-uses-unreleased) can produce reminders. Unknown dispatch is not covered. |
 | Java | Use the Python `[java]` extra, a JDK and an explicit `TMF_JAVA_CLASSPATH` for classpath-backed observations. The file gate and cross-file attribution have different requirements. |
 | Other inputs | Computed imports, unknown paths, shell writes, configuration data and tools outside these hooks may escape detection. Missing data or checks can result in no block. |
 
@@ -152,6 +174,67 @@ Use the Python interpreter that the plugin will run. For Java, install the extra
 
 **Operational limit.** The plugin checks session, run and tool-call identities so a delayed or reused result cannot silently refresh a different attempt. Missing or reused identities can block calls. One loaded plugin instance retains up to 4,096 receipt identities across sessions. At capacity it can refuse new covered calls with `identity_capacity`. Pending recovery state is in memory, so a process replacement is not a transparent continuation. Evaluate this limit before long-running use.
 
+### Python protocol uses (unreleased)
+
+A call such as `len(Bucket())` can depend on `Bucket.__len__` even though the caller
+never spells out that method. In a warmed project, read the complete implementation
+(a verified page is sufficient) and write the Python caller successfully. The
+plugin can then connect a later change in that method to a changed function or
+a direct local helper invoked by the edited function. A read in another session
+or an unconfirmed caller write does not establish this binding.
+
+Supported patterns include bare `len`, `str`, `iter`, `list`, `tuple` and `sorted`
+with one positional argument, iteration, membership tests, subscript reads
+and left-hand addition. Detection uses a syntactic candidate, not a runtime
+dispatch trace. It follows explicit local imports, simple re-exports, bounded
+single inheritance and unique local assignments inside top-level functions.
+OpenClaw also binds an unambiguous direct call to a locally imported,
+undecorated Python function. For new verified bindings the parser locates
+the declaration; the fingerprint uses the full physical lines from the
+definition to the last statement. Comments and spaces on those lines count.
+Lines outside that span (including a detached, preceding comment) are not
+part of that binding. A digest and locator are saved, not the text or the
+arguments. Old untagged structural records retain their original meaning.
+Rereading or choosing to keep cannot advance a pending target's basis
+without the corresponding verified write. This does not migrate the core
+retrieval index or change its token hashes.
+
+This is not a full call graph. A read without a subsequent confirmed caller write
+does not arm this path. Attribute fallback, dynamic overrides, indirect factories,
+ambiguous inheritance, unsupported constructor branches, missing or renamed
+declarations, arbitrary import resolution and edits outside these hooks may be
+missed. Unknown dispatch is not proof of safety. Module constants remain outside this new binding.
+
+### JSON inputs for JS/TS (unreleased)
+
+Literal, relative references ending in .json can reach a local data file
+directly or through a static script helper. JSON is a leaf, never executed
+or treated as a script. The consuming session must have read the complete
+file (matching pages of one version are fine). The digest is over its bytes.
+An unrelated read, a read by a different session or a computed filename
+does not create this evidence. Existing traversal and size limits apply.
+
 ## Remove the link
 
 Disable `tmf-reflex` through the host's plugin manager, review the linked path and restore the previous configuration as needed. Verify the plugin is no longer active before removing the checkout. Keep any repository state you intend to retain.
+
+### Prove routing separately (candidate)
+
+Check [version compatibility](SWITCH.md) before switching. The local check also
+reports the isolated Python distribution version if importable. A missing wheel
+does not invalidate a working source checkout. Neither proves live activation.
+
+In the intended Agent session use the **native read tool**, not shell cat, on
+a nonexistent path directly under the configured repo root. Generate a fresh
+name locally with:
+
+    node -p "'.tmf-route-'+require('node:crypto').randomBytes(16).toString('hex')+'.txt'"
+
+Only a refusal containing **TMF [route_v1]** and the exact 32 hex digits
+demonstrates this hook received the call and matched one configured repo.
+A missing file error, a generic refusal or an echo of the name proves nothing.
+The read does not create a file or update the basis. An existing file is read
+normally. Check mode and keep registration. claims_dir is only a presence hint:
+it proves neither index freshness nor Python/Java coverage. This is not a
+write test. Verify a real stale write separately in a disposable checkout using
+the same installed entry and routing configuration before relying on it.

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased · OpenClaw preview
+
+- CLI text retrieval and both MCP retrieval/context services can return up to five source_notices (source_changed, source_missing_here, not_checked, no_match). They describe the retrieval window, not the entire repository. Missing here does not prove deletion elsewhere. A short context may keep only the status. No obsolete claim body is returned as a notice.
+- Add a read-only [switch check](integrations/reflex/openclaw-plugin/SWITCH.md), a live route probe and an optional [Lean reference model](integrations/reflex/lean/README.md).
+
+- Track selected Python protocols and direct local functions from verified reads and confirmed caller writes. Compare observed source lines including comments. Follow fully read relative JSON inputs of JS/TS. Coverage remains partial.
+- Add `npm run check:local` in the [plugin directory](integrations/reflex/openclaw-plugin/README.md#local-readiness-check-unreleased) to exercise ten pinned host contracts without claiming live activation.
+- Finish pending edits before an upgrade or rollback. Earlier versions do not understand these new method bindings.
+
 ## 0.1.0rc10 · 2026-12-24
 
 - Keep a blocked caller's older JS/TS or Python dependency fingerprints across restarts. A reread or keep decision is not a confirmed write.
