@@ -30,11 +30,12 @@ const keepEnabled = new WeakSet<PluginConfig>();
 interface Pending { keep?:KeepChoice; generation: symbol; ttlMs: number; collision: Collision; session: string; cleanupKey?: string; repoKey: string; createdAt: number; expiresAt: number; notices: number; observed: Set<string>; pages: Map<string, [number, number][]>; blockedDrafts:Set<string>; sourceChanged: boolean; nativeRead?: boolean; }
 interface ReadCandidate { pendingKey: string; generation: symbol; paths: string[]; blobs: Map<string,string>; params: Record<string,unknown>; file: string; }
 interface MutationCandidate { keep?:KeepChoice; pendingKey: string; generation: symbol; file: string; draft: string; }
-interface Preparation { identity: string; candidates: MutationCandidate[]; }
+interface RestoredBasis { file:string; pendingKey:string; basis:ReturnType<typeof workBasis> }
+interface Preparation { identity: string; candidates: MutationCandidate[]; restored:RestoredBasis[]; }
 interface RoutedTarget {event:any;file:string;repo:RepoConfig;}
 interface MutationBatch {
   fingerprint:string; root:string; scope:string; plan:MutationPlan;
-  candidates:MutationCandidate[]; observations:Set<string>;
+  candidates:MutationCandidate[]; observations:Set<string>; restored:RestoredBasis[];
 }
 interface SourceAttempt {path:string; expected:string; tool:string; scope:string; window?:string}
 
@@ -628,6 +629,10 @@ function checkTarget({event,file,repo}:RoutedTarget,cwd:string,config:PluginConf
       compareBasis(check,basis,repo,file,event);
       if (check.status===2 && check.decision?.schema_version==="tmf.reflex.collision.v1")
         basis.retain(check.decision.stale_paths);
+      // Reversion removes the mismatch, not the need for a verified receipt.
+      // There is no in-memory pending candidate on this path after a restart.
+      else if (basis.bindings.size && check.status===0 && check.decision?.decision==="allow")
+        request.restored.push({file,pendingKey:key,basis});
     } catch { return block(config,"engine_error"); }
   }
   if (check.status!==2 || check.decision?.schema_version!=="tmf.reflex.collision.v1") return undefined;
@@ -752,15 +757,20 @@ function recordSource(key:string, event:any, config:PluginConfig, target:NonNull
   observation(config,target.repo,{action,path:target.rel,sha:attempt.expected,ranges,task:currentTasks.get(session)||""});
   return action==="write";
 }
-function prepareMutation(key:string,event:any,items:any[],cwd:string,config:PluginConfig,candidates:MutationCandidate[],
+function stillRestored(root:string,restored:RestoredBasis[]) {
+  return restored.every(({pendingKey,basis})=>!pending.has(pendingKey) &&
+    [...basis.bindings].every(([rel,before])=>blobSha(path.join(root,rel))===before));
+}
+
+function prepareMutation(key:string,event:any,items:any[],cwd:string,config:PluginConfig,{candidates,restored}:Preparation,
                          bases:Map<string,string>) {
   const observations=new Set<string>();
   for (const item of items) {
     const target=sourceTarget(item,cwd,config);
     if (target) observations.add(target.file);
   }
-  if (!candidates.length && !observations.size && !bases.size) return;
-  const file=candidates[0]?.file ?? observations.values().next().value ?? bases.keys().next().value!;
+  if (!candidates.length && !restored.length && !observations.size && !bases.size) return;
+  const file=candidates[0]?.file ?? restored[0]?.file ?? observations.values().next().value ?? bases.keys().next().value!;
   const repo=route(file,config.repos||[]);
   if (!repo) throw Error("Missing mutation scope");
   const root=repo.repoRoot, scope=repoKey(repo), tool=String(event.toolName).toLowerCase();
@@ -776,6 +786,7 @@ function prepareMutation(key:string,event:any,items:any[],cwd:string,config:Plug
     const refused=checkScriptBase(config,target,path.relative(root,target),before);
     if (refused) return refused;
   }
+  if (!stillRestored(root,restored)) return block(config,"source_changed");
   // No choice is spent when a sibling blocks the patch. Recheck the entire
   // batch before consuming any choices, never restore them on a failed write.
   for (const c of candidates) {
@@ -792,13 +803,13 @@ function prepareMutation(key:string,event:any,items:any[],cwd:string,config:Plug
     const active=pending.get(c.pendingKey);
     if (active) delete active.keep;
   }
-  mutations.set(key,{root,scope,plan,candidates,observations,fingerprint});
+  mutations.set(key,{root,scope,plan,candidates,observations,restored,fingerprint});
 }
 
 function finishMutation(key:string, event:any, cwd:string, config:PluginConfig):number|undefined {
   const batch=mutations.get(key); mutations.delete(key);
   if (!batch) return;
-  const {root,scope,plan,candidates,observations}=batch;
+  const {root,scope,plan,candidates,observations,restored}=batch;
   const tool=String(event.toolName).toLowerCase(), params=event.params||{};
   const receipt=mutationReceipt(tool,params,event.result,root,plan);
   if (event.error!=null || !receipt || actionFingerprint(tool,params,cwd)!==batch.fingerprint) {
@@ -809,6 +820,9 @@ function finishMutation(key:string, event:any, cwd:string, config:PluginConfig):
     if (!repo || repoKey(repo)!==scope) { rejected.receipt++; return; }
   }
   if (plan.changed && candidates.some(c=>!plan.changed!.has(c.file))) {
+    rejected.receipt++; return;
+  }
+  if (restored.some(r=>!plan.expected.has(r.file) || (plan.changed && !plan.changed.has(r.file)))) {
     rejected.receipt++; return;
   }
   const verified=matchesPostimages(root,plan.expected);
@@ -840,12 +854,13 @@ function finishMutation(key:string, event:any, cwd:string, config:PluginConfig):
   if (candidates.some(c=>pending.get(c.pendingKey)?.collision.java_uses?.length && !confirmed.has(c.file))) return;
   // Python/Java bookkeeping can run out of process. Check the targets and
   // upstream again if that work took place while a recovery was in flight.
-  if (verified && observations.size && (candidates.length || deferred.length)) {
+  if (verified && observations.size && (candidates.length || restored.length || deferred.length)) {
     if (!matchesPostimages(root,plan.expected)) { rejected.postimage++; return; }
     if (candidates.some(c=>sameRequiredBlobs(pending.get(c.pendingKey)!,c.file)!=="same")) {
       rejected.upstream++; return;
     }
   }
+  if (!stillRestored(root,restored)) { rejected.upstream++; return; }
   // Use only the planned digest, never an unverified later disk read. Each
   // verified edit advances its author's existing basis, not any other reader's.
   if (verified && plan.scripts) {
@@ -862,6 +877,7 @@ function finishMutation(key:string, event:any, cwd:string, config:PluginConfig):
   if (verified) {
     try {
       for (const commit of deferred) commit();
+      for (const item of restored) item.basis.release();
       for (const c of candidates) {
         if (!isScript(c.file) && !c.file.endsWith(".py")) continue;
         const active=pending.get(c.pendingKey)!;
@@ -891,7 +907,7 @@ export function runPreToolUse(event:any,cwd:string,config:PluginConfig,ctx:HookC
   const key=callKey(ctx,event);
   const error=reserveIdentity(key,tool,ctx.sessionId??event.sessionId);
   if (error || !key) return identityBlock(error||"identity_missing_or_mismatched");
-  const request:Preparation={identity:key,candidates:[]};
+  const request:Preparation={identity:key,candidates:[],restored:[]};
   const bases=new Map<string,string>();
   if (mutationTools.has(tool)) {
     const session=JSON.parse(key)[0] as string;
@@ -924,10 +940,10 @@ export function runPreToolUse(event:any,cwd:string,config:PluginConfig,ctx:HookC
     return;
   }
   try {
-    return prepareMutation(key,event,items,cwd,config,request.candidates,bases);
+    return prepareMutation(key,event,items,cwd,config,request,bases);
   } catch {
     rejected.projection++;
-    if (request.candidates.length || bases.size) return block(config,"draft_unverified");
+    if (request.candidates.length || request.restored.length || bases.size) return block(config,"draft_unverified");
   }
 }
 export function runAfterToolCall(event:any,cwd:string,config:PluginConfig,ctx:HookContext={},

@@ -229,3 +229,24 @@ test('incomplete two-target patch keeps both bases after restart',async t=>{
   tmf.resetState();
   for(const name of ['cart.ts','other.ts'])assert.match((await f.write(draft,name)).reason,/need_read/);
 });
+
+for(const phase of ['committed','failed','upstream changed','missing receipt','later collision']){
+  test('restored source: '+phase+' only retires a verified target',async t=>{
+    const f=fixture(t);await f.collide();await f.read();tmf.resetState();
+    f.save(src);
+    const attempt=await f.write();assert.equal(attempt.reason,undefined);
+    if(phase==='later collision'){
+      f.save(changed+'// another\n');
+      assert.match((await f.write()).reason,/need_read/);
+      f.save(src);
+    }
+    if(phase==='upstream changed')f.save(changed);
+    if(phase!=='failed')f.save(draft,'cart.ts');
+    if(phase!=='missing receipt')await attempt.finish(phase==='failed'?{isError:true}:receipt());
+    tmf.resetState();
+    f.save(changed);await f.read();
+    const next=await f.write(draft+'// new task\n');
+    if(phase==='committed')assert.equal(next.reason,undefined);
+    else assert.match(next.reason,/need_read/);
+  });
+}

@@ -149,6 +149,12 @@ export function workBasis(root:string,state:string,session:string,target:string)
       if (Buffer.byteLength(data)>1048576) throw Error("Oversized work basis");
       rememberScript(state,session,key,data,"work-basis");
     },
-    release() { if (info) fs.unlinkSync(file); }
+    release() {
+      if (!info) return;
+      // A late receipt cannot retire a replacement binding at the same path.
+      const current=fs.lstatSync(file,{throwIfNoEntry:false});
+      if (current && current.dev===info.dev && current.ino===info.ino && current.ctimeMs===info.ctimeMs)
+        fs.unlinkSync(file);
+    }
   };
 }
