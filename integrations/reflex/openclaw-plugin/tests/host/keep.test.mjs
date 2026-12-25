@@ -931,3 +931,73 @@ test('continuity: a linked import cannot count as a confirmed absence',async t=>
   assert.doesNotMatch(msg,/missing|tmf_keep/);
   assert.equal(disk('view.ts'),'// old\n');
 });
+
+const largeSource='def rate():\n    return 12  # 元\n'+'# 价格 😀 '.repeat(4).concat('\n').repeat(950);
+for (const explicit of [true,false]) {
+  test('automatic page: Python complete read and recovery, explicit limit='+explicit,async t=>{
+    const {cwd,call,save,run,disk}=fixture(t);
+    const dep='price.py',file='cart.py',draft={path:file,content:'from price import rate\ntotal=rate()\n'};
+    save(dep,largeSource);
+    run(python,path.join(root,'integrations/reflex/scripts/local_warm.py'),cwd,dep,'--state-root',path.join(cwd,'.tmf'));
+    const readAll=async()=>{
+      const first=await call('read',{path:dep,...(explicit?{limit:1250}:{})});
+      const offset=Number(first.match(/Read output capped .*Use offset=(\d+)/)?.[1]);
+      assert.ok(offset>1);
+      const second=await call('read',{path:dep,offset});
+      assert.equal(first.split('\n\n[Read output capped')[0]+'\n'+second,disk(dep));
+    };
+    await readAll();
+    save(dep,largeSource.replace('元','分'));
+    const msg=await call('write',draft);
+    assert.match(msg,/need_read.*price\.py/);
+    assert.equal(fs.existsSync(path.join(cwd,file)),false);
+    await readAll();
+    assert.equal(await call('tmf_keep',{notice:notice(msg)}),true);
+    assert.match(await call('write',draft),/Successfully wrote/);
+    assert.equal(disk(file),draft.content);
+    save(dep,largeSource);
+    assert.match(await call('write',{path:file,content:draft.content.replace('rate()','rate()+1')}),/need_read.*price\.py/);
+    assert.equal(disk(file),draft.content);
+  });
+}
+test('automatic page: no gap, other reader or different version can complete a read',async t=>{
+  const {call,disk,save}=fixture(t);
+  const file='large.ts',src=largeSource.replace(/^def.*\n.*\n/,'export const price=1;\n').replaceAll('#','//');
+  save(file,src);
+  const first=await call('read',{path:file,limit:1250});
+  const offset=Number(first.match(/Use offset=(\d+)/)?.[1]);
+  assert.ok(offset>1);
+  await call('read',{path:file,offset},'b');
+  await call('read',{path:file,offset:offset+1});
+  save(file,src.replace('price=1','price=2'));
+  await call('read',{path:file,offset});
+  save(file,src.replace('price=1','price=3'));
+  const draft='export const price=4;\n';
+  assert.match(await call('write',{path:file,content:draft}),/Successfully wrote/);
+  assert.equal(disk(file),draft);
+});
+test('automatic page: no limit, CRLF over 2000 lines, a hole remains until the missing page arrives',async t=>{
+  const {call,save,disk}=fixture(t);
+  const file='long.ts',old='export const total=1;\r\n'+'// 中文🍋'.repeat(5).concat('\r\n').repeat(2300);
+  const draft={path:file,content:'export const total=3;\n'};
+  save(file,old);
+  let offset=1,pages=0;
+  const parts=[];
+  while(pages++<12) {
+    const page=await call('read',{path:file,offset});
+    const cont=page.match(/\n\n\[Read output capped .*Use offset=(\d+) to continue\.\]$/);
+    parts.push(cont?page.slice(0,cont.index):page);
+    if(!cont)break;
+    assert.ok(Number(cont[1])>offset);
+    offset=Number(cont[1]);
+  }
+  assert.ok(pages>=3);
+  assert.equal(parts.join('\n'),old.replaceAll('\r\n','\n'));
+  save(file,old.replace('total=1','total=2'));
+  assert.match(await call('write',draft),/need_read/);
+  assert.equal(disk(file),old.replace('total=1','total=2'));
+  await call('read',{path:file,offset:1});
+  await call('read',{path:file,offset});
+  assert.match(await call('write',draft),/need_read/);
+  assert.notEqual(disk(file),draft.content);
+});
