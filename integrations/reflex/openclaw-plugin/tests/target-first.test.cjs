@@ -199,3 +199,49 @@ test('target-first: a verified write in another checkout does not refresh this o
   assert.match(f.write(old).reason??'',/need_read/);
   assert.equal(g.write(old).reason,undefined);
 });
+
+test('Python target: persistent digest only, failed receipt, prepare and session replacement',t=>{
+  const f=fixture(t);
+  const file='logic.py', name=path.join(f.root,file);
+  const cfg={repos:[{repoRoot:f.root,sourceRollout:'active'}]};
+  const a='def tax(): return 12  # private marker\n',b=a.replace('12','13');
+  function act(toolName,params,id='original'){
+    const ctx={sessionKey:'same-chat',sessionId:id,runId:'audit',toolCallId:'p'+ ++seq};
+    const event={toolName,params,...ctx};
+    return {gate:tmf.runPreToolUse(event,f.root,cfg,ctx),
+      finish:(result,error)=>tmf.runAfterToolCall({...event,result,error},f.root,cfg,ctx)};
+  }
+  f.save(a,file);
+  const read=()=>act('read',{path:file}).finish(text(fs.readFileSync(name,'utf8')));
+  const write=id=>act('write',{path:file,content:b},id);
+  cfg.repos[0].sourceRollout='prepare';
+  read();
+  const dir=path.join(f.root,'.tmf','script-observed');
+  assert.equal(fs.existsSync(dir),false);
+  cfg.repos[0].sourceRollout='active';
+  read();
+  const folder=path.join(dir,fs.readdirSync(dir)[0]);
+  const record=path.join(folder,fs.readdirSync(folder)[0]);
+  const digest=()=>fs.readFileSync(record,'utf8');
+  const before=digest();
+  assert.match(before,/^[a-f0-9]{40}$/);
+  const falseSuccess=write();
+  assert.equal(falseSuccess.gate,undefined);
+  falseSuccess.finish(wrote(b,file));
+  assert.equal(digest(),before);
+  const failure=write();
+  f.save(b,file);
+  failure.finish(wrote(b,file),'failed');
+  assert.equal(digest(),before);
+  tmf.resetState();
+  cfg.repos[0].sourceRollout='prepare';
+  assert.match(write().gate.blockReason,/need_read/);
+  const other=write('replacement');
+  assert.equal(other.gate,undefined);
+  other.finish(null,'cancelled');
+  assert.match(write().gate.blockReason,/need_read/);
+  read();
+  assert.notEqual(digest(),before);
+  fs.unlinkSync(name);
+  assert.match(write().gate.blockReason,/missing/);
+});

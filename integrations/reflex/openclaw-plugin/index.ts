@@ -254,7 +254,7 @@ function effectiveEdges(state:string,session:string,rel:string,active?:Pending) 
   return edges;
 }
 
-function checkSource(event:any,cwd:string,config:PluginConfig,repo:RepoConfig,session:string,identity:string): {status:number|null; decision:any|undefined} {
+function checkSource(event:any,cwd:string,config:PluginConfig,repo:RepoConfig,session:string,identity:string,pythonTarget?:string): {status:number|null; decision:any|undefined} {
   const input=event.params||{}, tool=String(event.toolName||"").toLowerCase(), file=resolveFile(input,cwd);
   const {repoRoot:root,stateRoot:state}=canonicalRepo(repo);
   let projected:string|null|undefined;
@@ -288,7 +288,7 @@ function checkSource(event:any,cwd:string,config:PluginConfig,repo:RepoConfig,se
   const pythonReads=file?.endsWith(".py") && mutationTools.has(tool) && repo.sourceRollout==="active"
     ? completePythonReads(session,repoKey(repo),path.relative(root,file).split(path.sep).join("/")) : undefined;
   const payload=JSON.stringify({tool_name:tool,tool_input:input,cwd,python_observations:observations,
-    python_read_blobs:pythonReads,
+    python_read_blobs:pythonReads,python_target_blob:pythonTarget,
     java_verified_reads:javaReads,projected_source:file?.endsWith(".py") ? projected : undefined});
   const env:NodeJS.ProcessEnv={...process.env,TMF_WORKTREE:config.tmfRoot||path.resolve(integrationRoot,"../.."),TMF_STATE_ROOT:canonicalRepo(repo).stateRoot,TMF_REFLEX_NODE:process.execPath};
   const proc=spawnSync(config.python||"python3",[path.join(integrationRoot,"hooks","pre_tool_use.py")],{input:payload,encoding:"utf8",env});
@@ -549,15 +549,40 @@ function mergeEvidence<T>(previous:T[],incoming:T[]):T[] {
   return [...new Map([...previous,...incoming].map(item=>[JSON.stringify(item),item] as const)).values()];
 }
 
-// Compare the reader's own baseline before projecting any hunk or resolving
-// imports. No blocked-draft list here: a verified reread is sufficient.
-function checkScriptBase(config:PluginConfig,file:string,rel:string,before:string) {
+function targetOwner(session:string, scope:string, key:string, file:string) {
+  // Reuse the atomic digest store, not the shared Python index. The same
+  // chat key with a new host session ID is a different reader.
+  return file.endsWith(".py")
+    ? JSON.stringify(["python-target",scope,session,identities.get(key)?.sessionId])
+    : session;
+}
+
+function pythonTargetHint(config:PluginConfig,repo:RepoConfig,rel:string,before:string,now:string) {
+  try {
+    const {repoRoot:root,stateRoot:state}=canonicalRepo(repo);
+    if (!fs.existsSync(path.join(state,"index","claims.sqlite3"))) return "";
+    const detail=inspectPython(config,{target_hint:true,root,state,rel,before,now});
+    if (!detail || blobSha(path.join(root,rel))!==now) return "";
+    if (typeof detail.changed==="string" && Number.isSafeInteger(detail.start) &&
+        Number.isSafeInteger(detail.end) && detail.start>0 && detail.end>=detail.start)
+      return " Changed function: "+JSON.stringify(detail.changed)+" (current lines "+detail.start+"-"+detail.end+").";
+    if (detail.unchanged===true)
+      return " Checked function token fingerprints are unchanged. Comments, formatting or code outside those functions may have changed.";
+  } catch { /* optional detail must never turn a changed target into an allow */ }
+  return "";
+}
+
+// Target-only drift requires a complete reread, not a rewritten draft.
+function checkTargetBase(config:PluginConfig,file:string,rel:string,before:string,repo?:RepoConfig) {
   const info=fs.lstatSync(file,{throwIfNoEntry:false});
   if (info && (!info.isFile() || fs.realpathSync(file)!==file)) return block(config,"engine_error");
-  if (info && blobSha(file)===before) return;
+  const current=info && blobSha(file);
+  if (current===before) return;
+  const hint=repo && current && file.endsWith(".py")
+    ? pythonTargetHint(config,repo,rel,before,current) : "";
   const name=JSON.stringify(rel).slice(0,1200);
   const reason=info
-    ? "TMF [need_read]: Target "+name+" changed since your last verified version. Read the current file in full (pages are fine), then decide whether to keep or revise your edit."
+    ? "TMF [need_read]: Target "+name+" changed since your last verified version."+hint+" Read the current file in full (pages are fine), then decide whether to keep or revise your edit."
     : "TMF [missing]: Target "+name+" is missing. Check for a deletion or move before recreating it.";
   return config.mode==="approval"?{requireApproval:{reason}}:{block:true,blockReason:reason};
 }
@@ -597,7 +622,7 @@ function compareBasis(check:ReturnType<typeof checkSource>,basis:ReturnType<type
     blocked_tool:event.toolName,blocked_target_path:rel,stale_paths:paths};
 }
 
-function checkTarget({event,file,repo}:RoutedTarget,cwd:string,config:PluginConfig,ctx:HookContext,request:Preparation):any {
+function checkTarget({event,file,repo}:RoutedTarget,cwd:string,config:PluginConfig,ctx:HookContext,request:Preparation,pythonTarget?:string):any {
   const toolName=String(event.toolName||"").toLowerCase(), params=event.params||{};
   const identity=request.identity;
   const session=JSON.parse(identity)[0] as string;
@@ -654,7 +679,7 @@ function checkTarget({event,file,repo}:RoutedTarget,cwd:string,config:PluginConf
       }
       return block(config,state==="changed"?"source_changed":"need_warm",active);
     }
-    const check=checkSource(event,cwd,config,repo,session,request.identity);
+    const check=checkSource(event,cwd,config,repo,session,request.identity,pythonTarget);
     if (check.status===2) {
       const incoming=check.decision as Collision;
       if (incoming?.schema_version==="tmf.reflex.collision.v1") {
@@ -730,7 +755,7 @@ function checkTarget({event,file,repo}:RoutedTarget,cwd:string,config:PluginConf
     return undefined;
   }
 
-  const check=checkSource(event,cwd,config,repo,session,request.identity);
+  const check=checkSource(event,cwd,config,repo,session,request.identity,pythonTarget);
   if (check.decision?.decision==="engine_error") return block(config,"engine_error");
   if ((isScript(file) || (file.endsWith(".java") && process.env.TMF_JAVA_CLASSPATH)) && mutationTools.has(toolName) &&
       !(check.status===0 && check.decision?.decision==="allow") &&
@@ -848,8 +873,17 @@ function recordSource(key:string, event:any, config:PluginConfig, target:NonNull
     if(!complete || !isScriptInput(target.file)) {
       if(sourcePages.size>=RECEIPT_IDENTITY_CAPACITY) sourcePages.delete(sourcePages.keys().next().value!);
       // Keep the existing work-basis format. Hash only verified, complete bytes.
-      const blob=complete && target.file.endsWith(".py") && target.repo.sourceRollout==="active"
-        ? crypto.createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest("hex") : undefined;
+      // Pages describe the latest version. A partial page of a newer
+      // version cannot replace the last complete first-use witness.
+      let blob=prior?.blob;
+      if (complete && target.file.endsWith(".py")) {
+        const digest=crypto.createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest("hex");
+        const {stateRoot,sourceRollout}=canonicalRepo(target.repo);
+        const owner=targetOwner(session,attempt.scope,key,target.file);
+        if (sourceRollout==="active" || observedScript(stateRoot,owner,target.rel))
+          rememberScript(stateRoot,owner,target.rel,digest);
+        if (sourceRollout==="active") blob=digest;
+      }
       sourcePages.set(id,{session,sha:attempt.expected,pages,blob});
     }
     if(target.file.endsWith(".py") || !complete) ranges=pages;
@@ -942,7 +976,7 @@ function prepareMutation(key:string,event:any,items:any[],cwd:string,config:Plug
   if (candidates.some(c=>plan.expected.get(c.file)!==c.draft)) throw Error("Draft changed during dispatch");
   // Dependency checks may have taken time since the first target comparison.
   for (const [target,before] of bases) {
-    const refused=checkScriptBase(config,target,path.relative(root,target),before);
+    const refused=checkTargetBase(config,target,path.relative(root,target),before);
     if (refused) return refused;
   }
   if (!stillRestored(root,restored)) return block(config,"source_changed");
@@ -1026,11 +1060,11 @@ function finishMutation(key:string, event:any, cwd:string, config:PluginConfig):
   if (verified && plan.scripts) {
     const session=JSON.parse(key)[0] as string;
     for (const [file,{before,after}] of plan.scripts) {
-      if (file.endsWith(".py") || (plan.changed && !plan.changed.has(file))) continue;
+      if (plan.changed && !plan.changed.has(file)) continue;
       const repo=route(file,config.repos||[]);
       if (!repo || repoKey(repo)!==scope) return;
       const rel=path.relative(root,file).split(path.sep).join("/");
-      try { refreshScript(canonicalRepo(repo).stateRoot,session,rel,before,after); }
+      try { refreshScript(canonicalRepo(repo).stateRoot,targetOwner(session,scope,key,file),rel,before,after); }
       catch { rejected.postimage++; return; }
     }
   }
@@ -1096,20 +1130,21 @@ function prepareCall(key:string,tool:string,targets:RoutedTarget[],items:any[],e
   if (mutationTools.has(tool)) {
     const session=JSON.parse(key)[0] as string;
     for (const {file,repo} of targets) {
-      if (!isScriptInput(file)) continue;
+      if (!isScriptInput(file) && !file.endsWith(".py")) continue;
       try {
         const {repoRoot,stateRoot}=canonicalRepo(repo);
         const rel=path.relative(repoRoot,file).split(path.sep).join("/");
-        const before=observedScript(stateRoot,session,rel);
+        const before=observedScript(stateRoot,targetOwner(session,repoKey(repo),key,file),rel);
         if (!before) continue;
-        const refused=checkScriptBase(config,file,rel,before);
+        const refused=checkTargetBase(config,file,rel,before,repo);
         if (refused) return refused;
         bases.set(file,before);
       } catch { return block(config,"engine_error"); }
     }
   }
   for (const target of targets) {
-    const refused=checkTarget(target,cwd,config,ctx,request);
+    const refused=checkTarget(target,cwd,config,ctx,request,
+      target.file.endsWith(".py") ? bases.get(target.file) : undefined);
     if (refused) return refused;
   }
   // A multi-file patch has one real identity. No after-call authority is saved

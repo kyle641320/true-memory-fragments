@@ -466,6 +466,19 @@ def main() -> None:
     check_hook(hook_input)
 
 
+def _matches_target(path: Path, witness: object) -> bool:
+    # Use exactly the adapter's raw bytes, not Git's text conversion.
+    if not isinstance(witness, str) or len(witness) != 40:
+        return False
+    try:
+        with path.open("rb") as stream:
+            data = stream.read(2**20 + 1)
+    except OSError:
+        return False
+    return (len(data) <= 2**20 and
+            hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() == witness)
+
+
 def check_hook(hook_input: dict) -> None:
     tool_name = str(hook_input.get("tool_name", "")).lower()
     tool_input = hook_input.get("tool_input", {})
@@ -510,7 +523,17 @@ def check_hook(hook_input: dict) -> None:
 
     # 7. 检查目标文件自身 freshness
     try:
-        result = check_file_freshness(repo_root, rel_path, state_root)
+        # The adapter already checked this reader's complete target blob.
+        # A stale shared target is not evidence against a more recent read.
+        # Never substitute this proof for checks on OTHER files.
+        witness = hook_input.get("python_target_blob")
+        own_target = (suffix == ".py" and tool_name in {"edit", "write", "apply_patch"}
+                      and _matches_target(Path(file_path), witness))
+        if own_target:
+            result = {"stale_functions": [], "checked_claims": 0, "reason_code": "verified_target",
+                      "warning": None, "error": None}
+        else:
+            result = check_file_freshness(repo_root, rel_path, state_root)
     except Exception as exc:
         sys.stderr.write(
             json.dumps(
@@ -559,6 +582,11 @@ def check_hook(hook_input: dict) -> None:
                 )
                 sys.exit(EXIT_ALLOW)
 
+            if own_target:
+                # A call within the verified target can also match the old
+                # shared function index. Keep unknown and cross-file results.
+                calls = [i for i in call_result["stale_calls"] if i.get("path") != rel_path]
+                call_result = {**call_result, "stale_calls": calls, "fresh": not calls}
             if hook_input.get("python_observations") or hook_input.get("python_read_blobs"):
                 from implicit_dependencies import stale
                 source = new_text if tool_name == "write" else hook_input.get("projected_source")

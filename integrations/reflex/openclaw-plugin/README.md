@@ -225,6 +225,37 @@ three distinct lines plus an overflow marker per session). Prompt hooks
 must be permitted and the session identity must match; otherwise a note
 may not arrive. No automatic replay or change verdict follows from it.
 
+### Python target writes (active)
+
+For a Python file fully read through verified Read results (up to 1 MiB),
+the adapter compares the reader's own raw file digest **before** a Write,
+Edit or Apply Patch. A shared index refresh is not a read. This includes
+comments, whitespace and module-level changes. A partial reread of newer
+bytes cannot replace the previous full digest. Pages can be combined only
+within one byte-identical version.
+
+- A mismatch requires a complete reread in block mode. A missing target
+  is reported separately. As for a script target, a full reread lets the
+  agent decide what to submit. It does not complete a pending dependency
+  review, authorize another session, or trigger a write.
+- On a mismatch, if the local index has matching, unambiguous function
+  fingerprints for the reader's old file, the message may identify one
+  changed function and its **current range**, or indicate that the checked
+  token fingerprints are unchanged. Comments, formatting, or code outside
+  those functions may still matter. This is not a diff or proof of unchanged
+  behavior. Missing or inconsistent evidence gives a file-level message.
+- An observed target's digest can advance after a complete verified read
+  or its writer's confirmed mutation (matching receipt and postimages).
+  Without a complete reader digest, the existing shared checks still apply;
+  they do not guarantee detection of every local edit. This is not a lock.
+- The existing script-observed store holds one digest per observed target
+  under a separate opaque key for checkout and reader (including host
+  session ID when supplied). No source backup or LLM is involved. Prepare
+  mode honors records created in active mode but does not create new ones.
+  Older builds including stock rc11 do not enforce these new Python target
+  keys. Drain calls and finish or isolate outstanding work before downgrading.
+  First-use *cross-file* discovery still uses the bounded in-memory cache.
+
 ### Python protocol uses (rc11)
 
 With `sourceRollout: "active"` in a warmed repository, the first write,

@@ -642,3 +642,158 @@ test('Python budget: an adequate scan has no advisory',async t=>{
   assert.equal(f.disk(target),draft(1));
   assert.equal(await nextPrompt(f),'');
 });
+
+const targetSource = '# intro\ndef rate():\n    # 元\n    return 12\n\ndef shipping():\n    return 5\n';
+function targetFixture(t) {
+  const f=fixture(t);
+  const file='price.py';
+  f.save(file,targetSource);
+  const warm=()=>f.run(python,path.join(root,'integrations/reflex/scripts/local_warm.py'),
+    f.cwd,file,'--state-root',path.join(f.cwd,'.tmf'));
+  warm();
+  return {...f,file,warm};
+}
+
+for (const tool of ['write','edit','apply_patch']) {
+  test('Python target: '+tool+' protects a comment and accepts a complete reread', async t=>{
+    const {file,call,disk}=targetFixture(t);
+    const v2=targetSource.replace('元','分');
+    assert.equal(await call('read',{path:file}),targetSource);
+    await call('write',{path:file,content:v2},'b');
+    assert.equal(disk(file),v2);
+    const update=source=>call(tool,tool==='write'?{path:file,content:source.replace('return 5','return 8')}:
+      tool==='edit'?{path:file,edits:[{oldText:'return 5',newText:'return 8'}]}:
+      {input:'*** Begin Patch\n*** Update File: price.py\n@@\n-    return 5\n+    return 8\n*** End Patch'});
+    const reason=await update(targetSource);
+    assert.match(reason,/need_read.*price\.py/);
+    assert.match(reason,/function.*unchanged.*comment.*formatting/i);
+    assert.equal(disk(file),v2);
+    await call('read',{path:file,offset:1,limit:1});
+    assert.match(await update(targetSource),/need_read/);
+    assert.equal(disk(file),v2);
+    assert.equal(await call('read',{path:file}),v2);
+    await update(v2);
+    assert.equal(disk(file),v2.replace('return 5','return 8'));
+  });
+}
+
+test('Python target: refreshed index and restart cannot replace the reader',async t=>{
+  const {file,call,disk,warm}=targetFixture(t);
+  const v2=targetSource.replace('12','1200');
+  await call('read',{path:file});
+  await call('write',{path:file,content:v2},'b');
+  assert.equal(disk(file),v2);
+  warm();
+  tmf.resetState();
+  const result=await call('write',{path:file,content:targetSource.replace('return 5','return 8')});
+  assert.match(result,/need_read.*price\.py/);
+  assert.doesNotMatch(result,/unchanged|comment/i);
+  assert.equal(disk(file),v2);
+});
+
+test('Python target: changed code, own receipt and reread supersede stale shared target only',async t=>{
+  const {file,call,disk}=targetFixture(t);
+  const v2=targetSource.replace('12','1200');
+  for(const who of ['a','b']) await call('read',{path:file},who);
+  await call('write',{path:file,content:v2},'b');
+  const v3=v2.replace('return 5','return 8');
+  await call('write',{path:file,content:v3},'b');
+  assert.equal(disk(file),v3);
+  const r=await call('write',{path:file,content:targetSource});
+  assert.match(r,/need_read.*price\.py/);
+  assert.match(r,/Changed function: "rate" .*current lines 2-4/);
+  assert.doesNotMatch(r,/unchanged|comment/i);
+  assert.equal(disk(file),v3);
+  await call('read',{path:file});
+  const v4=v3.replace('return 8','return 9');
+  await call('write',{path:file,content:v4});
+  assert.equal(disk(file),v4);
+});
+
+test('Python target: newer partial page cannot erase old whole-file dependency',async t=>{
+  const {file,call,cwd,save}=targetFixture(t);
+  await call('read',{path:file});
+  save(file,targetSource.replace('元','分'));
+  await call('read',{path:file,offset:1,limit:1});
+  const result=await call('write',{path:'cart.py',content:'from price import rate\ntotal=rate()\n'});
+  assert.match(result,/need_read.*price\.py/);
+  assert.equal(fs.existsSync(path.join(cwd,'cart.py')),false);
+});
+
+test('Python target: rereading the target never cancels a dependency check',async t=>{
+  const {file,call,disk,save}=targetFixture(t);
+  save('cart.py','from price import rate\ntotal=rate()\n');
+  await call('read',{path:file});
+  await call('read',{path:'cart.py'});
+  save(file,targetSource.replace('元','分'));
+  const before=disk('cart.py');
+  assert.match(await call('write',{path:'cart.py',content:before.replace('rate()','rate()+1')}),/need_read.*price\.py/);
+  assert.equal(disk('cart.py'),before);
+});
+
+test('Python target: unsupported, missing or ambiguous evidence never says functions are unchanged',async t=>{
+  const {file,call,save,disk,cwd}=targetFixture(t);
+  await call('read',{path:file});
+  const propose=()=>call('write',{path:file,content:targetSource+'# proposed\n'});
+  for(const changed of [
+    targetSource+'def new_rate(): return 2\n',
+    targetSource+'def rate(): return 99\n',
+    targetSource.replace('return 12','return ('),
+    targetSource.replace('12','1200'),
+  ]) {
+    save(file,changed);
+    const r=await propose();
+    assert.match(r,/need_read.*price\.py/);
+    assert.doesNotMatch(r,/unchanged|comment/i);
+    assert.equal(disk(file),changed);
+  }
+  fs.renameSync(path.join(cwd,'.tmf','index'),path.join(cwd,'aside'));
+  const v2=targetSource.replace('元','分');
+  save(file,v2);
+  const missingIndex=await propose();
+  assert.match(missingIndex,/need_read.*price\.py/);
+  assert.doesNotMatch(missingIndex,/unchanged|comment/i);
+  assert.equal(disk(file),v2);
+  assert(!fs.existsSync(path.join(cwd,'.tmf','index')));
+});
+
+test('Python target: same-file calls, completed pages and subsequent changes',async t=>{
+  const {file,call,save,disk}=targetFixture(t);
+  await call('read',{path:file});
+  const changed=targetSource.replace('12','1200');
+  save(file,changed);
+  await call('read',{path:file,offset:1,limit:2});
+  const draft=changed.replace('return 5','return rate()+5');
+  const write=()=>call('write',{path:file,content:draft});
+  assert.match(await write(),/need_read/);
+  await call('read',{path:file,offset:3,limit:20});
+  assert.match(await write(),/Successfully wrote/);
+  assert.equal(disk(file),draft);
+  save(file,draft+'# peer\n');
+  assert.match(await write(),/need_read/);
+  assert.equal(disk(file),draft+'# peer\n');
+});
+
+test('Python target: changed module constant is not described as a comment-only edit',async t=>{
+  const {file,call,disk,save}=targetFixture(t);
+  await call('read',{path:file});
+  const next='CURRENCY="CNY"\n'+targetSource;
+  save(file,next);
+  const r=await call('write',{path:file,content:targetSource});
+  assert.match(r,/function.*unchanged.*outside/i);
+  assert.doesNotMatch(r,/only comments|comment.only/i);
+  assert.equal(disk(file),next);
+});
+
+test('Python target: verified CRLF read is independent of Git text conversion',async t=>{
+  const {file,call,run,save,disk,warm}=targetFixture(t);
+  run('git','config','core.autocrlf','true');
+  const crlf=targetSource.replaceAll('\n','\r\n');
+  save(file,crlf);
+  warm();
+  save(file,crlf.replace('12','1200'));
+  await call('read',{path:file});
+  const next=disk(file).replace('return 5','return 8');
+  assert.match(await call('write',{path:file,content:next}),/Successfully wrote/);
+  assert.equal(disk(file),next);
+});

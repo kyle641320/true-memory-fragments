@@ -805,8 +805,48 @@ def stale(root, rel, projected, records, *, read_blobs=None, coverage=None):
     return out
 
 
+def _target_hint(req):
+    """Optional diagnostic only. All indexed functions must match the old blob."""
+    from claim_selection import select_file_claims
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from tmf.extract import extract_functions
+    from tmf.store import Store
+
+    rel = req['rel']
+    data = _read(Path(req['root']), rel)
+    if not data or hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest() != req['now']:
+        return {}
+    store = Store(Path(req['state']).parent)
+    old = {}
+    if not (store.root / 'index' / 'claims.sqlite3').is_file():
+        return {}
+    try:
+        claims = select_file_claims(store.claims_for_path(rel), rel)
+    finally:
+        store.index.close()
+    for claim in claims:
+        binding = claim.bindings[0]
+        if (claim.body.get('source_provenance', {}).get('trust') != 'source_rederived'
+                or binding.file_blob != req['before'] or not binding.fn_hash
+                or not binding.qualname or binding.qualname in old):
+            return {}
+        old[binding.qualname] = binding.fn_hash
+    if not old:
+        return {}
+    nodes = extract_functions(rel, data.decode('utf-8'))
+    if len(nodes) != len(old) or {n.qualname for n in nodes} != old.keys():
+        return {}
+    for node in nodes:
+        if node.fn_hash != old[node.qualname]:
+            return {'changed': node.qualname[:120], 'start': node.line_start, 'end': node.line_end}
+    return {'unchanged': True}
+
+
 if __name__ == '__main__':
     req = json.load(sys.stdin)
+    if req.get('target_hint'):
+        print(json.dumps(_target_hint(req)))
+        sys.exit(0)
     if req.get('refresh'):
         root = Path(req['root']).resolve()
         print(json.dumps({e['use']: _current(root, e) for e in req['refresh']}))
