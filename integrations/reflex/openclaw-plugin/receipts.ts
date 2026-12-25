@@ -5,6 +5,7 @@ import type {MutationPlan} from "./postimage.mjs";
 const MAX_LINES = 2000;
 const MAX_BYTES = 51200;
 const ADAPTIVE_BYTES = 32 * 1024;
+const ADAPTIVE_PAGES = 4; // OpenClaw 2026.12.17, executeReadWithAdaptivePaging
 
 function record(value:any):boolean {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -37,7 +38,7 @@ export function readWindow(params:Record<string,unknown>):string|undefined {
 }
 
 // A user-requested line page has a "truncated" marker too. Credit only an
-// explicit, fully delivered limit here. Byte caps have a separate contract.
+// explicit, fully delivered limit here. Automatic caps have a separate contract.
 function exactLinePage(details:any, text:string, body:string, start:number, end:number, total:number):boolean {
   if (!only(details,["kind","content","continuation","truncation"]) ||
       details.kind!=="truncated" || details.content!==body) return false;
@@ -56,10 +57,11 @@ function exactLinePage(details:any, text:string, body:string, start:number, end:
     Buffer.byteLength(text)<=meta.maxBytes && meta.maxBytes<=MAX_BYTES;
 }
 
-// The native reader may stop on a line boundary to fit its byte budget.
+// The native reader can stop at its line or byte budget. Unbounded
+// requests can coalesce several line-limited pages into one receipt.
 // Credit the delivered prefix, never the requested window or the footer.
 // As with line pages, require a known total and reject cursor fragments.
-function bytePage(details:any, text:string, lines:string[], start:number, end:number,
+function cappedPage(details:any, text:string, lines:string[], start:number, end:number,
                   total:number, explicit:boolean):[number,number]|undefined {
   if (!only(details,["kind","content","continuation","truncation"]) ||
       details.kind!=="truncated" || typeof details.content!=="string") return;
@@ -67,20 +69,24 @@ function bytePage(details:any, text:string, lines:string[], start:number, end:nu
   if (!only(next,["kind","offset","limit"]) || next.kind!=="line" ||
       !only(meta,["truncated","truncatedBy","totalLines","totalBytes","outputLines","outputBytes",
         "lastLinePartial","firstLineExceedsLimit","maxLines","maxBytes"]) ||
-      meta.truncated!==true || meta.truncatedBy!=="bytes" || meta.totalLines!==total ||
+      meta.truncated!==true || !["bytes","lines"].includes(meta.truncatedBy) || meta.totalLines!==total ||
       meta.lastLinePartial!==false || meta.firstLineExceedsLimit!==false ||
       meta.maxLines!==MAX_LINES || !Number.isSafeInteger(meta.maxBytes) ||
       meta.maxBytes<=0 || meta.maxBytes>ADAPTIVE_BYTES) return;
   const count=meta.outputLines;
-  if (!Number.isSafeInteger(count) || count<1 || count>MAX_LINES || count>end-start ||
+  if (!Number.isSafeInteger(count) || count<1 || count>end-start ||
       next.offset!==start+count || next.limit!==(explicit?end-start+1-count:undefined)) return;
+  if (meta.truncatedBy==="lines") {
+    // The reported maxLines is for one base page, not the aggregate.
+    if (count%MAX_LINES!==0 || count>MAX_LINES*(explicit?1:ADAPTIVE_PAGES)) return;
+  } else if (count>=MAX_LINES) return;
   const body=lines.slice(start-1,start-1+count).join("\n");
   const bytes=Buffer.byteLength(body);
   // totalBytes describes the selected range, including its final newline
   // only when the selection reaches EOF. maxBytes excludes notice space.
   const selected=lines.slice(start-1,end===total?lines.length:end).join("\n");
   if (details.content!==body || meta.outputBytes!==bytes || bytes>meta.maxBytes ||
-      bytes+1+Buffer.byteLength(lines[start-1+count])<=meta.maxBytes ||
+      (meta.truncatedBy==="bytes" && bytes+1+Buffer.byteLength(lines[start-1+count])<=meta.maxBytes) ||
       meta.totalBytes!==Buffer.byteLength(selected)) return;
   const suffix=" for this call. Use offset="+next.offset+
     (explicit?", limit="+next.limit:"")+" to continue.]";
@@ -115,13 +121,14 @@ export function verifiedPage(result:any, params:Record<string,unknown>, source:s
   const total=lines.length-Number(normalized.endsWith("\n"));
   const end=Math.min(total,start-1+limit);
   if (start>end || Buffer.byteLength(text)>MAX_BYTES) return;
-  // Without an explicit limit, native byte totals cover the rest of the
-  // file. MAX_LINES still bounds the returned page, not those metadata.
-  if (details.truncation?.truncatedBy==="bytes")
-    return bytePage(details,text,lines,start,params.limit==null?total:end,total,params.limit!=null);
+  // Without an explicit limit, native totals cover the rest of the file.
+  const cap=details.truncation?.truncatedBy;
+  if (cap==="bytes" || (cap==="lines" && (params.limit==null || end-start+1>MAX_LINES)))
+    return cappedPage(details,text,lines,start,params.limit==null?total:end,total,params.limit!=null);
   // Some native unbounded reads return more than MAX_LINES of very short
   // lines in a single text result. Verify the entire remainder or nothing.
-  if (params.limit==null && end<total && only(details,["kind","content"]) &&
+  if (params.limit==null && end<total && total-start+1<=MAX_LINES*ADAPTIVE_PAGES &&
+      only(details,["kind","content"]) &&
       details.kind==="text" && details.content===text && text===lines.slice(start-1).join("\n"))
     return [start,total];
   if (end-start+1>MAX_LINES) return;

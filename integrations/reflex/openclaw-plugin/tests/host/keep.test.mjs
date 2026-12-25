@@ -1103,3 +1103,27 @@ test('imported dictionary: interrupt first keep, reread a data-only file after r
   assert.match(await call('write',draft),/Successfully wrote/);
   assert.equal(disk(draft.path),draft.content);
 });
+for (const limit of [undefined,22000]) {
+  test('automatic line cap: combine only delivered short-line pages, limit='+limit,async t=>{
+    const {call,save,disk}=fixture(t);
+    const file='tiny.ts',src='export const cost=12;\n'+'//\n'.repeat(8200);
+    const draft={path:file,content:'export const cost=20;\n'};
+    save(file,src);
+    let offset=1,remaining=limit;
+    const pieces=[];
+    for (let i=0;i<10;i++) {
+      const page=await call('read',{path:file,offset,...(remaining?{limit:remaining}:{})});
+      const cont=page.match(/\n\n\[Read output capped .*Use offset=(\d+)(?:, limit=(\d+))? to continue\.\]$/);
+      pieces.push(cont?page.slice(0,cont.index):page);
+      if (!cont) break;
+      assert.ok(Number(cont[1])>offset);
+      offset=Number(cont[1]);
+      remaining=Number(cont[2])||undefined;
+    }
+    assert.ok(pieces.length>1);
+    assert.equal(pieces.join('\n'),src);
+    save(file,src.replace('cost=12','cost=13'));
+    assert.match(await call('write',draft),/need_read.*tiny\.ts/);
+    assert.equal(disk(file),src.replace('cost=12','cost=13'));
+  });
+}

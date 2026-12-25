@@ -51,3 +51,32 @@ test('native unbounded read with many short lines needs exact remaining text, no
   assert.equal(verifiedPage(native(text.slice(0,4000)),{},text),undefined);
   assert.equal(verifiedPage({content:native(text).content},{},text),undefined);
 });
+test('native automatic line caps require exact selected bytes, visible lines and a consistent continuation',()=>{
+  const data='x\n'.repeat(17500);
+  function capped(explicit) {
+    const count=explicit?2000:8000,offset=count+1;
+    const body=data.slice(0,count*2-1);
+    const more=explicit?', limit=15500':'';
+    return {content:[{type:'text',text:body+'\n\n[Read output capped at 32KB for this call. Use offset='+offset+more+' to continue.]'}],
+      details:{kind:'truncated',content:body,
+        continuation:{kind:'line',offset,...(explicit?{limit:15500}:{})},
+        truncation:{truncated:true,truncatedBy:'lines',totalBytes:35000,totalLines:17500,
+          outputLines:count,outputBytes:body.length,firstLineExceedsLimit:false,
+          lastLinePartial:false,maxLines:2000,maxBytes:explicit?32674:32687}}};
+  }
+  for(const explicit of [true,false]) {
+    const options=explicit?{limit:22000}:{};
+    assert.deepEqual(verifiedPage(capped(explicit),options,data),[1,explicit?2000:8000]);
+    assert.equal(verifiedPage(capped(explicit),{limit:1750},data),undefined);
+    for(const change of [
+      r=>r.content[0].text='[omitted]', r=>r.details.content+='x',
+      r=>r.details.truncation.truncatedBy='bytes', r=>r.details.truncation.outputLines--,
+      r=>r.details.truncation.maxLines=8000,r=>r.details.truncation.outputBytes--,
+      r=>r.details.truncation.totalBytes--,r=>delete r.details.truncation.totalLines,
+      r=>r.details.truncation.lastLinePartial=true,r=>r.details.continuation.offset++,
+      r=>r.details.continuation.kind='cursor',r=>r.details.continuation.limit=10]) {
+      const r=capped(explicit);change(r);
+      assert.equal(verifiedPage(r,options,data),undefined,String(change));
+    }
+  }
+});
