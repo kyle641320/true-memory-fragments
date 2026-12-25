@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased · OpenClaw preview
+## 0.1.0rc11 · 2026-12-25
+
+- Check complete Python reads even on a first submission and locate surviving calls on deletion-only edits. Prioritize verified sources within the scan budget. Report a partial scan separately from a changed source.
+- Retire completed OpenClaw receipt slots while rejecting reused call identities. See [operational limits and rollback](docs/releases/0.1.0rc11.md).
 
 - Stage new OpenClaw observations behind a per-repository switch. Both package builds default to prepare. The prepare-only rollback floor continues checking previous JSON and Python source evidence; it is not stock rc10. See [switching](integrations/reflex/openclaw-plugin/SWITCH.md).
 
@@ -8,7 +11,7 @@
 - Add a read-only [switch check](integrations/reflex/openclaw-plugin/SWITCH.md), a live route probe and an optional [Lean reference model](integrations/reflex/lean/README.md).
 
 - Track selected Python protocols and direct local functions from verified reads and confirmed caller writes. Compare observed source lines including comments. Follow fully read relative JSON inputs of JS/TS. Coverage remains partial.
-- Add `npm run check:local` in the [plugin directory](integrations/reflex/openclaw-plugin/README.md#local-readiness-check-unreleased) to exercise ten pinned host contracts without claiming live activation.
+- Add `npm run check:local` in the [plugin directory](integrations/reflex/openclaw-plugin/README.md#local-readiness-check-rc11) to exercise ten pinned host contracts without claiming live activation.
 - Finish pending edits before an upgrade or rollback. Earlier versions do not understand these new method bindings.
 
 ## 0.1.0rc10 · 2026-12-24

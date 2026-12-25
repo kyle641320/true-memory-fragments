@@ -1,4 +1,5 @@
 include CHANGES.md
+include CHANGELOG.md README.zh-CN.md
 include RELEASE_*.md
 include RELEASE_MANIFEST.txt
 recursive-include config *.json
@@ -7,7 +8,7 @@ recursive-include fixtures *.java *.json *.xml *.gradle
 recursive-include scripts *.py *.sh
 recursive-include tests *.py
 recursive-include tools *.py *.json
-recursive-include integrations/reflex *.md *.py *.json *.toml *.ts *.cjs *.mjs *.mts
+recursive-include integrations/reflex *.lean *.md *.py *.json *.toml *.ts *.cjs *.mjs *.mts
 include integrations/reflex/openclaw-plugin/native/LICENSE
 include tools/javac-helper/TmfJavacFacts.java
 recursive-include integrations/reflex/git-hooks *

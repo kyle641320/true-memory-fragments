@@ -1,4 +1,4 @@
-# Staging source-v1 and JSON observations (unreleased)
+# Staging source-v1 and JSON observations (rc11)
 
 This is a **rollback floor** for the OpenClaw reflex plugin, not a general
 index migration. Install one complete checkout at a time via the plugin
@@ -7,6 +7,21 @@ loader pointed straight at index.ts is the original active candidate engine,
 not a staged install. Do not update a custom loader by replacing its source
 files in place. Neither installing a wheel nor copying one TypeScript file
 switches the complete plugin.
+
+The published rc11 source archive and Git tag are the **opt-in** build.
+The **prepare-only** checkout is the first parent of the tag, with the same
+implementation and a fixed ceiling. To stage both from a Git checkout with
+the tag and its parent available:
+
+    git worktree add --detach ../tmf-rc11-prepare 'v0.1.0rc11^'
+    git worktree add --detach ../tmf-rc11-opt-in v0.1.0rc11
+    git diff --name-only 'v0.1.0rc11^' v0.1.0rc11
+
+The diff must list only `integrations/reflex/openclaw-plugin/rollout.ts`.
+Install dependencies separately in both plugin directories. Use the
+prepare-only checkout for a binary rollback, not stock rc10. If using just
+the tagged archive, setting prepare disables discovery by configuration;
+unlike the prepare-only build this can be overridden by an active setting.
 
 ## Which build and which setting?
 
@@ -61,7 +76,7 @@ the guarantee. Neither build adds general filesystem locking.
 3. For **rc10 → prepare-only**, finish unresolved targets on rc10 first.
    Verify the staged pair in an isolated checkout before using either one.
    Keep the physical project path, session identity and state root stable;
-   only the plugin checkout changes. Use the [route probe](README.md#prove-routing-separately-candidate)
+   only the plugin checkout changes. Use the [route probe](README.md#prove-routing-separately-rc11)
    to verify source_rollout=prepare. Check paths and real file operations.
 4. Once every writer can consume the new evidence, install the opt-in
    build. Merge "sourceRollout":"active" into only the chosen object

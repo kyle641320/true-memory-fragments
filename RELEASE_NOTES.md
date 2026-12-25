@@ -1,5 +1,9 @@
 # True Memory Fragments release notes
 
+## Python 0.1.0rc11 · 2026-12-25
+
+[Staged rollout, Python read coverage and limits](docs/releases/0.1.0rc11.md)
+
 ## Python 0.1.0rc10 · 2026-12-24
 
 [OpenClaw: recheck interrupted work after restart](docs/releases/0.1.0rc10.md)

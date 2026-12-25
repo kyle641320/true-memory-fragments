@@ -4,7 +4,7 @@
 
 Use this developer preview when one coding agent may change source another has read. It works where the caller can see the changed dependency on disk. It does not sync separate worktrees or watch branches on a remote.
 
-## Two-stage installation (unreleased)
+## Two-stage installation (rc11)
 
 Directory installs now use **rollout.ts**. Both staged builds default to
 **prepare**: existing evidence stays enforced; new JSON and Python source-v1
@@ -28,7 +28,7 @@ node demo.cjs
 
 [The demo](demo.cjs) creates a temporary Git repository. Two scripted sessions call the real before and after callbacks with simulated tool results. Look for `need_read`, `stale_retry`, `ALLOWED` and then `CONFIRMED`. Both refusals must leave the target absent. The demo checks the revised file and pending state separately. It needs no API credentials, model or gateway. It does not change your OpenClaw configuration.
 
-### Local readiness check (unreleased)
+### Local readiness check (rc11)
 
 After installing the plugin dependencies above, point this command at a **trusted**
 OpenClaw 2026.12.17 package directory. It runs the package's real file tools in
@@ -176,7 +176,7 @@ The older bare Edit acknowledgement without a session UUID, native Read metadata
 | Path | What to expect |
 | --- | --- |
 | TypeScript and JavaScript | The plugin follows supported static relative imports, re-exports and literal relative `require` calls from projected file contents. Traversal is local and bounded. Reading an intermediate import during analysis does not count as an agent read. |
-| Python | The file gate uses warmed claims. Supported receivers, cross-file calls and a limited set of [protocol uses](#python-protocol-uses-unreleased) can produce reminders. Unknown dispatch is not covered. |
+| Python | The file gate uses warmed claims. Supported receivers, cross-file calls and a limited set of [protocol uses](#python-protocol-uses-rc11) can produce reminders. Unknown dispatch is not covered. |
 | Java | Use the Python `[java]` extra, a JDK and an explicit `TMF_JAVA_CLASSPATH` for classpath-backed observations. The file gate and cross-file attribution have different requirements. |
 | Other inputs | Computed imports, unknown paths, shell writes, configuration data and tools outside these hooks may escape detection. Missing data or checks can result in no block. |
 
@@ -184,7 +184,7 @@ For an already recorded Java dependency, a successful peer write can refresh the
 
 Use the Python interpreter that the plugin will run. For Java, install the extra from the checkout root with `python3 -m pip install -e ".[java]"` in the intended virtual environment. For Python or Java file checks, warm the target project with `python3 -m tmf.cli warm --repo /absolute/path/to/task-repo`. The local TypeScript demo does not require an index.
 
-**Operational limit (unreleased).** One plugin instance admits up to 4,096
+**Operational limit (rc11).** One plugin instance admits up to 4,096
 simultaneously outstanding protected calls, not 4,096 lifetime operations.
 Completion (including a matching error), refusal by this hook, or a matching
 session end frees the live slot. Missing receipts can still exhaust the live
@@ -204,7 +204,28 @@ work before replacing the plugin; do not use a timer to forget IDs.
 The separate 4,096-entry cache of verified source pages is still bounded;
 evicting a read can reduce first-use coverage, not release a pending basis.
 
-### Python protocol uses (unreleased)
+### Python scan budget (rc11)
+
+A confirmed write can bind at most 64 newly considered Python uses per
+pass. The resolver attempts at most 16 distinct modules per scan, including failed loads. These
+limits are not file line numbers. It prioritizes verified read paths,
+and in crowded modules uses page coverage to rank matching definitions.
+Scheduling is not trust: resolution, range and content checks still apply.
+The first-submission path checks existing observations first, then favors
+imports matching this reader's complete source fingerprints.
+
+Reaching a scan limit alone **does not block**. The Python hook can flag
+`python_unchecked` separately from a collision. The OpenClaw integration
+logs a generic warning and can deliver a short `partial_coverage` note at
+the **next prompt build** for the same session, not by rewriting a tool
+receipt. "check" concerns the proposed write; "record" concerns discovery
+after a verified write. Example names are bounded; this is not an audit
+of all unsupported dispatch. The queue is transient (256 sessions, up to
+three distinct lines plus an overflow marker per session). Prompt hooks
+must be permitted and the session identity must match; otherwise a note
+may not arrive. No automatic replay or change verdict follows from it.
+
+### Python protocol uses (rc11)
 
 With `sourceRollout: "active"` in a warmed repository, the first write,
 edit or patch can already trigger a reminder **before** a caller has been
@@ -259,7 +280,7 @@ ambiguous inheritance, unsupported constructor branches, missing or renamed
 declarations, arbitrary import resolution and edits outside these hooks may be
 missed. Unknown dispatch is not proof of safety. Module constants remain outside this new binding.
 
-### JSON inputs for JS/TS (unreleased)
+### JSON inputs for JS/TS (rc11)
 
 Literal, relative references ending in .json can reach a local data file
 directly or through a static script helper. JSON is a leaf, never executed
@@ -272,7 +293,7 @@ does not create this evidence. Existing traversal and size limits apply.
 
 Disable `tmf-reflex` through the host's plugin manager, review the linked path and restore the previous configuration as needed. Verify the plugin is no longer active before removing the checkout. Keep any repository state you intend to retain.
 
-### Prove routing separately (candidate)
+### Prove routing separately (rc11)
 
 Check [version compatibility](SWITCH.md) before switching. The local check also
 reports the isolated Python distribution version if importable. A missing wheel
