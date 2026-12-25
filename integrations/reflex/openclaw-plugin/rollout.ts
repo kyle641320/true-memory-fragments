@@ -1,4 +1,4 @@
-/** Install entry. This build cannot opt in even with the next build's config. */
+/** Install entry. Repositories opt in independently; omitted means prepare. */
 import { packagedPlugin } from "./index.ts";
-export const rolloutBuild = "prepare-only";
+export const rolloutBuild = "opt-in";
 export default packagedPlugin(rolloutBuild);
