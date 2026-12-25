@@ -57,8 +57,44 @@ def _bindings(scope, file):
     return count, {k:v for k,v in imports.items() if valid(k)}, {k:v for k,v in assignments.items() if valid(k)}
 
 
+def _deletion_anchors(source, deletions, diff):
+    """Map affected old scopes to surviving lines, never to an adjacent scope."""
+    from bisect import bisect_left
+
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError):
+        return
+
+    # Old AST lines are one-based. A deletion [i, j) covers lines i+1..j.
+    # Match blocks are sorted and disjoint, just like the deletion ranges.
+    deleted_ends = [end for _, end in deletions]
+    matches = diff.get_matching_blocks()
+    match_ends = [m.a + m.size for m in matches]
+    for node in ast.walk(tree):
+        # The call resolver checks individual calls; protocol discovery also
+        # checks enclosing functions and module-level expressions/assignments.
+        if not isinstance(node, (ast.Call, ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.Assign, ast.AnnAssign, ast.Expr)):
+            continue
+        i = bisect_left(deleted_ends, node.lineno)
+        if i == len(deletions) or deletions[i][0] >= node.end_lineno:
+            continue
+        # Only project a surviving header/call site. A common closing line
+        # from a removed function can align with a different function.
+        m = matches[bisect_left(match_ends, node.lineno)]
+        start = node.lineno - 1
+        if not m.size or start < m.a:
+            continue
+        target = m.b + start - m.a
+        # The diff may split an identical tail across two adjacent nodes.
+        # Do not mark the surviving node if all its original lines remain.
+        if diff.a[start:node.end_lineno] != diff.b[target:target + node.end_lineno - start]:
+            yield target + 1
+
+
 def changed_rows(repo_root, rel_path, projected):
-    """Local edits borrow imports and assignments from the full postimage only."""
+    """Locate edits in new text. Only the new syntax determines actual uses."""
     from difflib import SequenceMatcher
 
     root = Path(repo_root).resolve()
@@ -66,14 +102,21 @@ def changed_rows(repo_root, rel_path, projected):
     try:
         if not path.is_relative_to(root) or path.resolve() != path:
             return set()
-        old = path.read_text(encoding='utf8').splitlines()
+        source = path.read_text(encoding='utf8')
     except FileNotFoundError:
         return None  # a new file
     except (OSError, UnicodeError, RuntimeError):
         return set()
-    diff = SequenceMatcher(None, old, projected.splitlines())
-    return {row for op, _, _, start, end in diff.get_opcodes() if op != 'equal'
-            for row in range(start + 1, end + 1)}
+    diff = SequenceMatcher(None, source.splitlines(), projected.splitlines())
+    rows, deletions = set(), []
+    for op, i, j, start, end in diff.get_opcodes():
+        if op == 'delete':
+            deletions.append((i, j))
+        elif op != 'equal':
+            rows.update(range(start + 1, end + 1))
+    if deletions:
+        rows.update(_deletion_anchors(source, deletions, diff))
+    return rows
 
 
 def method_origins(repo_root, rel_path, source, symbols, rows=None):

@@ -524,3 +524,38 @@ test('first Python use: a confirmed self-write updates only the complete reader'
   assert.match(await call('write',{path:'other.py',content:draft},'b'),/need_read/);
   assert.equal(fs.existsSync(path.join(cwd,'other.py')),false);
 });
+
+for (const tool of ['write','edit','apply_patch']) {
+  test('Python deletion: '+tool+' checks a surviving call before removing just one argument',async t=>{
+    const {cwd,call,save,disk,run}=fixture(t);
+    const dep='price.py',dest='cart.py';
+    const rate='def rate(x, normalize=False):\n    return x  # yuan\n';
+    const changed=rate.replace('yuan','fen');
+    const line='        normalize=False,\n';
+    const before='from price import rate\ndef total():\n    return rate(\n        x=12,\n'+line+'    )\n';
+    const after=before.replace(line,'');
+    save(dep,rate);
+    save(dest,before);
+    run(python,path.join(root,'integrations/reflex/scripts/local_warm.py'),cwd,dep,'--state-root',path.join(cwd,'.tmf'));
+    assert.equal(await call('read',{path:dep}),rate);
+    assert.equal(await call('read',{path:dest}),before);
+    await call('write',{path:dep,content:changed},'b');
+    assert.equal(disk(dep),changed);
+    const params=tool==='write'?{path:dest,content:after}:tool==='edit'?
+      {path:dest,edits:[{oldText:line,newText:''}]}:
+      {input:'*** Begin Patch\n*** Update File: cart.py\n@@\n         x=12,\n-'+line+'     )\n*** End Patch'};
+    const blocked=await call(tool,params);
+    assert.equal(disk(dest),before);
+    assert.match(blocked,/need_read/);
+    assert.match(blocked,/price\.py/);
+    assert.equal(await call('read',{path:dep}),changed);
+    assert.equal(await call('tmf_keep',{notice:notice(blocked)}),true);
+    assert.equal(disk(dest),before);
+    await call(tool,params);
+    assert.equal(disk(dest),after);
+    assert.equal(tmf.debugState().pending,0);
+    const next=after.replace('x=12','x=13');
+    await call('write',{path:dest,content:next});
+    assert.equal(disk(dest),next);
+  });
+}

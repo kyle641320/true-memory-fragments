@@ -219,6 +219,15 @@ a matching preimage, not another reader's. The first-use read cache is
 transient. Once blocked, the existing work-basis mechanism retains the
 old blob across retries and restarts until a verified completion.
 
+For a deletion-only hunk in a Python caller, there is no added line
+to inspect. When both the on-disk source and projected draft are available,
+the hook also uses the old syntax to locate a surviving call, function or
+simple statement. Removing just an argument line can therefore prompt a
+reread. Only uses in the proposed source are checked; a deleted call does
+not, by itself, carry over its dependency to the following function.
+This is a line-based projection, not a rename or move detector. Invalid
+old syntax and ambiguous line matches may limit this path.
+
 A call such as `len(Bucket())` can depend on `Bucket.__len__` even though the caller
 never spells out that method. In a warmed project, read the complete implementation
 (a verified page is sufficient) and write the Python caller successfully. The
