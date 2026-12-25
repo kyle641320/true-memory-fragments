@@ -10,7 +10,7 @@ Agent A reads a price in dollars. Agent B changes the price to cents. A can now 
 
 TMF tracks the code an agent relied on and checks whether it changed. In this example, the OpenClaw plugin can pause A’s write and show what to reread. Claude Code hooks check Python and Java files before edits. The MCP server answers code queries on demand.
 
-**Target checks since rc8:** If another agent changes line 50 of a JS/TS file you read in full, the OpenClaw plugin can now pause your edit to line 10 before it reaches disk. Reread the file and decide whether to keep your edit. A verified write advances only your existing fingerprint. [How to upgrade and what is covered](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc12/docs/releases/0.1.0rc12.md).
+**Target checks since rc8:** If another agent changes line 50 of a JS/TS file you read in full, the OpenClaw plugin can now pause your edit to line 10 before it reaches disk. Reread the file and decide whether to keep your edit. A verified write advances only your existing fingerprint. [How to upgrade and what is covered](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc13/docs/releases/0.1.0rc13.md).
 
 **[Run the demo](#demo) · [OpenClaw](integrations/reflex/openclaw-plugin/README.md) · [Claude Code](integrations/reflex/README.md#claude-code) · [MCP](docs/early-preview.md) · [60 paired tasks](docs/validation/2026-12-18-reflex.md) · [中文](README.zh-CN.md)**
 
@@ -25,13 +25,15 @@ A  ALLOWED      revised cart.ts writes dollars = price / 100
 
 That [scripted OpenClaw demo](integrations/reflex/openclaw-plugin/demo.cjs) retries without an explicit choice. The agent still has to work out the conversion.
 
-**New in rc12:** Verified whole-file Python reads can protect the reader’s own writes and survive restarts in active mode. A previously read local import that disappears can trigger a missing-path notice. Changed-file search results distinguish indexed line ranges from current positions.
+**New in rc13:** The OpenClaw plugin can verify complete lines in native automatically paged reads. In warmed active repositories it also tracks supported lookups on directly imported Python dictionary literals. [Check downgrade compatibility](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc13/integrations/reflex/openclaw-plugin/SWITCH.md) before reverting.
 
-**Since rc11:** The [OpenClaw directory install](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc12/integrations/reflex/openclaw-plugin/README.md) starts in **prepare** mode. Opt in per warmed repository to track Python source (including comments) and local JSON inputs. The Python checker prioritizes verified reads and distinguishes a scan limit from a detected change. See [rollout and rollback](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc12/docs/releases/0.1.0rc12.md).
+**Since rc12:** Verified whole-file Python reads can protect the reader’s own writes and survive restarts in active mode. A previously read local import that disappears can trigger a missing-path notice. Changed-file search results distinguish indexed line ranges from current positions.
 
-**Since rc10:** If OpenClaw restarts after you reread a changed dependency but before a confirmed write, retrying the unfinished target can prompt again. A read is not a completed change. [Upgrade and rollback limits](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc12/docs/releases/0.1.0rc12.md).
+**Since rc11:** The [OpenClaw directory install](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc13/integrations/reflex/openclaw-plugin/README.md) starts in **prepare** mode. Opt in per warmed repository to track Python source (including comments) and local JSON inputs. The Python checker prioritizes verified reads and distinguishes a scan limit from a detected change. See [rollout and rollback](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc13/docs/releases/0.1.0rc13.md).
 
-**Since rc9:** If the dependency only changed a comment, the agent can reread it, call [`tmf_keep`](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc12/integrations/reflex/openclaw-plugin/README.md#keep-the-draft-after-a-dependency-change-rc9) with the notice ID, and submit the same draft. No justification required. The choice does not write files or silence future changes.
+**Since rc10:** If OpenClaw restarts after you reread a changed dependency but before a confirmed write, retrying the unfinished target can prompt again. A read is not a completed change. [Upgrade and rollback limits](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc13/docs/releases/0.1.0rc13.md).
+
+**Since rc9:** If the dependency only changed a comment, the agent can reread it, call [`tmf_keep`](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc13/integrations/reflex/openclaw-plugin/README.md#keep-the-draft-after-a-dependency-change-rc9) with the notice ID, and submit the same draft. No justification required. The choice does not write files or silence future changes.
 
 <a id="validated-so-far"></a>
 ## What happened with real agents using the OpenClaw plugin?
@@ -62,16 +64,16 @@ The demo feeds two scripted sessions through the actual plugin callbacks in a te
 | --- | --- | --- |
 | Pause a coding agent before a covered stale write | [OpenClaw plugin](integrations/reflex/openclaw-plugin/README.md) | Source checkout, linked plugin, explicit repository and tool hooks |
 | Configure Python and Java checks for Claude Code | [Reflex hooks](integrations/reflex/README.md) · [Registration check](docs/reflex-doctor.md) | PreToolUse checks with separate setup and coverage |
-| Query code relationships over MCP | [PyPI rc12 and MCP guide](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc12/docs/early-preview.md) | Opt-in retrieval of source-bound claims |
+| Query code relationships over MCP | [PyPI rc13 and MCP guide](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc13/docs/early-preview.md) | Opt-in retrieval of source-bound claims |
 | See a stale claim drop out of the graph | [Offline graph demo](#graph-demo) | Python only, no model |
 
 Install or upgrade the Python engine (Python 3.10+):
 
 ```sh
-python -m pip install --upgrade 'true-memory-fragments==0.1.0rc12'
+python -m pip install --upgrade 'true-memory-fragments==0.1.0rc13'
 ```
 
-For Java parsing, use `true-memory-fragments[java]==0.1.0rc12` instead. **The wheel does not enable write interception.** Use the [OpenClaw setup guide](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc12/integrations/reflex/openclaw-plugin/README.md) or register the Claude Code hooks separately. MCP alone provides queries, not write protection.
+For Java parsing, use `true-memory-fragments[java]==0.1.0rc13` instead. **The wheel does not enable write interception.** Use the [OpenClaw setup guide](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc13/integrations/reflex/openclaw-plugin/README.md) or register the Claude Code hooks separately. MCP alone provides queries, not write protection.
 
 <a id="flow"></a>
 ## How it works
@@ -103,4 +105,4 @@ Paced recording of deterministic output from `de0236a57939`. The demo ends at th
 
 - [Evidence by experiment](docs/AGENT_RUNTIME_VALUE_STATUS.md) · [Earlier Guava case study](docs/case-studies/guava-m10-stale-gating.md)
 - [Architecture](DESIGN.md) · [Change log](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
-- [Java validation history](docs/validation/2026-09-06-test-snapshots.md) · [Python rc12 release notes](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc12/docs/releases/0.1.0rc12.md). The historical unreleased baseline recorded 46/46 qualifiers, 731/731 checks and 478/478 tests. Those counts describe an older test suite.
+- [Java validation history](docs/validation/2026-09-06-test-snapshots.md) · [Python rc13 release notes](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc13/docs/releases/0.1.0rc13.md). The historical unreleased baseline recorded 46/46 qualifiers, 731/731 checks and 478/478 tests. Those counts describe an older test suite.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0rc13 · 2026-12-26
+
+Verify automatic OpenClaw read pages and track supported lookups on directly imported Python dictionary literals. [Upgrade and rollback](docs/releases/0.1.0rc13.md).
+
 ## 0.1.0rc12 · 2026-12-25
 
 Protect verified Python reads across restarts, report missing static import candidates and qualify indexed line ranges. [Upgrade and rollback](docs/releases/0.1.0rc12.md).

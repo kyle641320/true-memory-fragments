@@ -1,4 +1,4 @@
-# Staging source-v1 and JSON observations (rc12)
+# Staging source-v1 and JSON observations (rc13)
 
 This is a **rollback floor** for the OpenClaw reflex plugin, not a general
 index migration. Install one complete checkout at a time via the plugin
@@ -8,7 +8,7 @@ not a staged install. Do not update a custom loader by replacing its source
 files in place. Neither installing a wheel nor copying one TypeScript file
 switches the complete plugin.
 
-**Changes after rc12:** stock rc12 (including its prepare-only parent)
+**New in rc13:** stock rc12 (including its prepare-only parent)
 does not resolve directly imported dictionary observations. Use this
 checkout's `node switch-check.cjs to-rc12 /physical/repo/.tmf` before a
 binary downgrade. If such observations exist, stay on this build and
@@ -17,18 +17,18 @@ continues checking existing bindings. In the checks below, `to-prepare`
 and `to-active` assume equally capable builds; they do not certify an older
 binary or an in-flight tool call.
 
-The published rc12 source archive and Git tag are the **opt-in** build.
+The published rc13 source archive and Git tag are the **opt-in** build.
 The **prepare-only** checkout is the first parent of the tag, with the same
 implementation and a fixed ceiling. To stage both from a Git checkout with
 the tag and its parent available:
 
-    git worktree add --detach ../tmf-rc12-prepare 'v0.1.0rc12^'
-    git worktree add --detach ../tmf-rc12-opt-in v0.1.0rc12
-    git diff --name-only 'v0.1.0rc12^' v0.1.0rc12
+    git worktree add --detach ../tmf-rc13-prepare 'v0.1.0rc13^'
+    git worktree add --detach ../tmf-rc13-opt-in v0.1.0rc13
+    git diff --name-only 'v0.1.0rc13^' v0.1.0rc13
 
 The diff must list only `integrations/reflex/openclaw-plugin/rollout.ts`.
 Install dependencies separately in both plugin directories. Use the
-prepare-only checkout for a binary rollback, not stock rc11 or rc10. If using just
+prepare-only checkout for a binary rollback, not stock rc12, rc11 or rc10. If using just
 the tagged archive, setting prepare disables discovery by configuration;
 unlike the prepare-only build this can be overridden by an active setting.
 
@@ -41,7 +41,7 @@ unlike the prepare-only build this can be overridden by an active setting.
 | opt-in | active | active for that repository only |
 
 Both modes check and update **already established** observations (including
-source-v1 Python and script JSON) with the same receipt, path and session
+source-v1 Python, imported dictionary literals and script JSON) with the same receipt, path and session
 rules. Neither replays an old tool call, keep decision or notice. Prepare
 does not start recording new JSON files or new Python source-v1 edges.
 It still tracks the original rc10 paths, including JS/TS, generated methods
@@ -51,7 +51,7 @@ dependency should be checked. Untagged structural hashes keep their meaning.
 Do not rely on retroactive protection: a JSON file first seen only in
 prepare needs a new complete read in active. For Python in a warmed
 workspace, active can check a complete verified dependency read at first
-submission. In rc12 complete Python digests survive restarts
+submission. Since rc12, complete Python digests survive restarts
 with the same state root and reader identity; partial pages do not.
 Stock rc11 does not consult them after restart, nor does it implement the
 script-absence check. Do not assume identical reminder coverage on downgrade. Once blocked, the saved file blob uses the existing work-basis format.
@@ -61,7 +61,7 @@ capacity by reading the same state directory. Unsupported dynamic
 dispatch, missing evidence and changes outside the tool hooks remain outside
 the guarantee. Neither build adds general filesystem locking.
 
-Before considering a downgrade to stock rc11, use the **rc12** checker:
+Before considering a downgrade to stock rc11, use the **rc13** checker:
 
     node switch-check.cjs to-rc11 /physical/repo/.tmf
 
@@ -81,6 +81,8 @@ Opaque observations cannot be classified by language. Stop on a warning; finish 
        node switch-check.cjs from-rc10 /physical/repo/.tmf
        node switch-check.cjs to-active /physical/repo/.tmf
        node switch-check.cjs to-prepare /physical/repo/.tmf
+       node switch-check.cjs to-rc12 /physical/repo/.tmf
+       node switch-check.cjs to-rc11 /physical/repo/.tmf
        node switch-check.cjs to-rc10 /physical/repo/.tmf
 
    Exit 1 means invocation error. Exit 2 means **stop**; keep the working

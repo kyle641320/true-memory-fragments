@@ -325,7 +325,7 @@ ambiguous inheritance, unsupported constructor branches, missing or renamed
 declarations, arbitrary import resolution and edits outside these hooks may be
 missed. Unknown dispatch is not proof of safety.
 
-### Directly imported dictionary literals (after rc12)
+### Directly imported dictionary literals (rc13)
 
 A narrow exception for module constants: in a warmed, active repository,
 `from settings import LABELS as codes` followed by `codes.get(key)` or
