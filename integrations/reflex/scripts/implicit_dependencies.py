@@ -326,14 +326,93 @@ def _definition(tree, name, kind=ast.FunctionDef):
     return _one(n for n in tree.body if isinstance(n, kind) and n.name == name)
 
 
+_CANDIDATE_LIMIT = 64
+_MODULE_LIMIT = 16
+
+
+def _unchecked(report, reason, name):
+    """Bound diagnostics independently of the scan. Never report a collision here."""
+    if report is None:
+        return
+    report[reason] = report.get(reason, 0) + 1
+    examples = report.setdefault('examples', [])
+    if len(examples) < 3 and name not in examples:
+        examples.append(name[:120])
+
+
+def _witness_path(use, reads):
+    # A lexical hint for scheduling only. Resolve imports, aliases, coverage
+    # and digests using the usual checks even if a path looks familiar.
+    module = use[1].rpartition('.')[0].replace('.', '/')
+    for path in (module + '.py', module + '/__init__.py'):
+        if path in reads:
+            return path
+
+
+def _read_first(items, reads):
+    # Stable order for ties; keep generated/resource uses in the first tier.
+    def priority(pair):
+        use = pair[1]
+        return use[0] in ('protocol', 'imported') and not _witness_path(use, reads)
+    return sorted(items, key=priority)
+
+
+def _discovery_order(src, uses, protocols):
+    items = list(uses.items())
+    if not protocols or not src.reads:
+        return items
+    ordered = _read_first(items, src.reads)
+    if len(ordered) <= _CANDIDATE_LIMIT:
+        return ordered
+
+    # A page can cover just one definition among many imports of the
+    # same module. Prefer that location, sharing the bounded resolver's AST.
+    # Hints do not authorize binding an ambiguous name or an unread range.
+    indexes = {}
+
+    def rank(pair):
+        use = pair[1]
+        if use[0] not in ('protocol', 'imported'):
+            return 0
+        rel = _witness_path(use, src.reads)
+        if not rel:
+            return 2
+        if rel not in indexes:
+            if rel not in src.attempted and len(src.attempted) >= _MODULE_LIMIT:
+                return 1
+            try:
+                entry = src.module(rel)
+            except (OSError, SyntaxError, ValueError, RecursionError, RuntimeError):
+                entry = None
+            indexes[rel] = {n.name: n for n in entry[0].body
+                            if isinstance(n, (ast.ClassDef, ast.FunctionDef))} if entry else {}
+        node = indexes[rel].get(use[1].rpartition('.')[2])
+        if use[0] == 'protocol' and isinstance(node, ast.ClassDef):
+            node = _definition(node, use[2])
+        return 0 if isinstance(node, ast.FunctionDef) and src.covered(rel, node) else 1
+
+    return sorted(ordered, key=rank)
+
+
 class _Sources:
     """Resolve explicit local re-exports. Only covered definitions can be anchors."""
-    def __init__(self, root, reads):
+    def __init__(self, root, reads, coverage=None):
+        self.coverage = coverage
+        self.skipped, self.attempted = set(), set()
         self.root, self.reads, self.cache = root, reads, {}
         self.writes, self.data = {}, {}
 
     def module(self, rel):
-        if rel not in self.cache and len(self.cache) < 16:
+        if rel not in self.cache:
+            # A failed load consumes its slot for this scan, not forever.
+            if rel in self.attempted:
+                return
+            if len(self.attempted) >= _MODULE_LIMIT:
+                if self.coverage is not None and rel not in self.skipped:
+                    self.skipped.add(rel)
+                    _unchecked(self.coverage, 'modules', rel)
+                return
+            self.attempted.add(rel)
             data = _read(self.root, rel)
             if not data:
                 return
@@ -593,7 +672,7 @@ def _bound_target(src, use):
         return None
 
 
-def observe(root, rel, expected, reads, previous, *, protocols=True, basis=None):
+def observe(root, rel, expected, reads, previous, *, protocols=True, basis=None, coverage=None):
     """The OpenClaw adapter requests source-v1. Untagged structural
     observations retain their historical digest format, never reinterpreted.
     """
@@ -604,11 +683,15 @@ def observe(root, rel, expected, reads, previous, *, protocols=True, basis=None)
     data = _read(root, rel)
     if not data or _hash(data) != expected:
         return previous
-    src = _Sources(root, reads)
+    src = _Sources(root, reads, coverage)
     uses = dict((_signature(u), u) for u in _uses(ast.parse(data), rel, direct=source))
     # Do not renew existing memories merely because the caller was rewritten.
     records = {x['use']: x for x in previous if x['use'] in uses}
-    for sig, use in list(uses.items())[:64]:
+    ordered = _discovery_order(src, uses, protocols)
+    for sig, use in ordered[_CANDIDATE_LIMIT:]:
+        if sig not in records and (protocols or use[0] not in ('imported', 'protocol')):
+            _unchecked(coverage, 'candidates', use[1])
+    for sig, use in ordered[:_CANDIDATE_LIMIT]:
         if use[0] in ('protocol', 'imported'):
             if not protocols:
                 continue
@@ -661,7 +744,7 @@ def _current(root, item):
     return _function_hash(fn) if fn else None
 
 
-def stale(root, rel, projected, records, *, read_blobs=None):
+def stale(root, rel, projected, records, *, read_blobs=None, coverage=None):
     if not (records or read_blobs) or not isinstance(projected, str):
         return []
     root = Path(root).resolve()
@@ -672,7 +755,7 @@ def stale(root, rel, projected, records, *, read_blobs=None):
     rows = changed_rows(root, rel, projected)
     direct = bool(read_blobs) or any(x.get('basis') == 'source-v1' for x in records)
     uses = {_signature(u): u for u in _uses(tree, rel, rows, direct=direct)}
-    src = _Sources(root, {})
+    src = _Sources(root, {}, coverage)
     out = []
     for item in records:
         if item['use'] not in uses:
@@ -702,7 +785,7 @@ def stale(root, rel, projected, records, *, read_blobs=None):
         # Existing observations take priority over a more recent file read.
         known = {item['use'] for item in records}
         checked = set()
-        for sig, use in uses.items():
+        for sig, use in _read_first(uses.items(), read_blobs):
             if sig in known or use[0] not in ('protocol', 'imported'):
                 continue
             target = _bound_target(src, use)
@@ -729,9 +812,10 @@ if __name__ == '__main__':
         print(json.dumps({e['use']: _current(root, e) for e in req['refresh']}))
         sys.exit(0)
     try:
+        coverage = {}
         result = observe(Path(req['root']).resolve(), req['rel'], req['expected'],
                          req['reads'], req['previous'], protocols=req.get('protocols', True),
-                         basis=req.get('basis'))
+                         basis=req.get('basis'), coverage=coverage)
     except (OSError, SyntaxError, ValueError, RecursionError):
         result = req['previous']
-    print(json.dumps(result))
+    print(json.dumps({'edges': result, 'unchecked': coverage} if req.get('report_limits') else result))

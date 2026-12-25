@@ -417,8 +417,12 @@ def emit_block(payload: dict, human_reason: str) -> None:
 
 def emit_allow(repo_root: str | None = None, state_root: Path | None = None,
                rel_path: str | None = None, reason_code: str = "fresh",
-               warning: str | None = None, checked_claims: int | None = None) -> None:
+               warning: str | None = None, checked_claims: int | None = None, *,
+               unchecked: dict | None = None) -> None:
     payload = {"schema_version": "tmf.reflex.decision.v1", "decision": "allow", "reason_code": reason_code}
+    if unchecked:
+        payload["python_unchecked"] = unchecked
+        payload["reason_code"] = "partial_coverage"
     if warning:
         payload["warning"] = warning
     if checked_claims is not None:
@@ -536,6 +540,7 @@ def check_hook(hook_input: dict) -> None:
             emit_block(collision_payload(repo_root, state_root, rel_path, tool_name, tool_input, items,
                                          'stale_java_dependency'), 'A previously observed Java dependency changed.')
 
+    unchecked = {}
     if not result["stale_functions"]:
         # Even a new/uncovered Python file can introduce a stale callee.
         # This parser is Python-specific: Java new-call analysis is not claimed.
@@ -558,7 +563,7 @@ def check_hook(hook_input: dict) -> None:
                 from implicit_dependencies import stale
                 source = new_text if tool_name == "write" else hook_input.get("projected_source")
                 extra = stale(repo_root, rel_path, source, hook_input.get("python_observations") or [],
-                              read_blobs=hook_input.get("python_read_blobs"))
+                              read_blobs=hook_input.get("python_read_blobs"), coverage=unchecked)
                 if extra:
                     call_result["fresh"] = False
                     call_result["stale_calls"].extend(extra)
@@ -588,11 +593,14 @@ def check_hook(hook_input: dict) -> None:
                 )
                 items = [{**item, "detail": "; ".join(item["details"]) if item["details"] else "fn_hash mismatch"}
                          for item in call_result["stale_calls"]]
-                emit_block(collision_payload(repo_root, state_root, rel_path, tool_name, tool_input,
-                                             items, "stale_collision"), message)
+                collision = collision_payload(repo_root, state_root, rel_path, tool_name, tool_input,
+                                              items, "stale_collision")
+                if unchecked:
+                    collision["python_unchecked"] = unchecked
+                emit_block(collision, message)
 
         emit_allow(repo_root, state_root, rel_path, result["reason_code"],
-                   result["warning"], result["checked_claims"])
+                   result["warning"], result["checked_claims"], unchecked=unchecked)
 
     if suffix == ".java" and tool_name == "read":
         # A stale declaration is precisely what the caller needs to see.

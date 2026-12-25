@@ -559,3 +559,86 @@ for (const tool of ['write','edit','apply_patch']) {
     assert.equal(disk(dest),next);
   });
 }
+
+function pythonModules(f, size) {
+  const src=i=>'def rate'+i+'():\n    return 12  # yuan\n';
+  let imports='',body='def total():\n';
+  // Python's _names visits these consecutive assignments in reverse.
+  for(let i=size;i>=1;i--){
+    f.save('price'+i+'.py',src(i));
+    imports+='from price'+i+' import rate'+i+'\n';
+    body+='    unit'+i+' = rate'+i+'()\n';
+  }
+  const target='cart.py',dep='price'+size+'.py';
+  const draft=n=>imports+body+'    return unit'+size+' + '+n+'\n';
+  f.run(python,path.join(root,'integrations/reflex/scripts/local_warm.py'),f.cwd,dep,'--state-root',path.join(f.cwd,'.tmf'));
+  return {target,dep,src,draft};
+}
+
+async function nextPrompt(f,who='a',sessionId=who+'-id'){
+  const {n:getRunner}=await chunk('hook-runner-global-DcL0_mi5');
+  const result=await getRunner().runBeforePromptBuild({prompt:'continue',messages:[]},
+    {sessionKey:f.cwd+who,sessionId,runId:'later',agentId:'fixture'});
+  return result?.appendContext??'';
+}
+
+for(const previous of [false,true]){
+  test('Python budget: verified dependency at rank 70, '+(previous?'after restart':'first submission'),async t=>{
+    const f=fixture(t);
+    const {target,dep,src,draft}=pythonModules(f,70);
+    assert.equal(await f.call('read',{path:dep}),src(70));
+    if(previous){
+      for(let i=0;i<65;i++){
+        const p='unrelated'+i+'.py';
+        f.save(p,'k=1\n');
+        await f.call('read',{path:p});
+      }
+      await f.call('write',{path:target,content:draft(1)});
+      assert.equal(f.disk(target),draft(1));
+      tmf.resetState(); // no complete-read fallback
+    }
+    const newer=src(70).replace('yuan','fen');
+    await f.call('write',{path:dep,content:newer},'b');
+    assert.equal(f.disk(dep),newer);
+    const args={path:target,content:draft(2)};
+    const stop=await f.call('write',args);
+    assert.match(stop,/need_read/);
+    assert.match(stop,/price70\.py/);
+    if(previous)assert.equal(f.disk(target),draft(1));
+    else assert.equal(fs.existsSync(path.join(f.cwd,target)),false);
+    assert.equal(await f.call('read',{path:dep}),newer);
+    assert.equal(await f.call('tmf_keep',{notice:notice(stop)}),true);
+    await f.call('write',args);
+    assert.equal(f.disk(target),draft(2));
+    assert.equal(tmf.debugState().pending,0);
+    await f.call('write',{path:target,content:draft(3)});
+    assert.equal(f.disk(target),draft(3));
+  });
+}
+
+test('Python budget: incomplete is not stale, and the owner alone gets a bounded advisory',async t=>{
+  const f=fixture(t);
+  const {target,draft}=pythonModules(f,17);
+  for(let i=1;i<=17;i++)await f.call('read',{path:'price'+i+'.py'});
+  await f.call('write',{path:target,content:draft(1)});
+  assert.equal(f.disk(target),draft(1));
+  assert.equal(tmf.debugState().pending,0);
+  assert.equal(await nextPrompt(f,'b'),'');
+  assert.equal(await nextPrompt(f,'a','replacement-id'),'');
+  const note=await nextPrompt(f);
+  assert.match(note,/partial_coverage/);
+  assert.match(note,/check cart\.py: .*module checks=1.*price17\.py/);
+  assert.match(note,/record cart\.py: .*module checks=1.*price17\.py/);
+  assert.doesNotMatch(note,/need_read|tmf_keep|yuan|return 12/);
+  assert.ok(note.length<1800);
+  assert.equal(await nextPrompt(f),'');
+});
+
+test('Python budget: an adequate scan has no advisory',async t=>{
+  const f=fixture(t);
+  const {target,draft}=pythonModules(f,16);
+  for(let i=1;i<=16;i++)await f.call('read',{path:'price'+i+'.py'});
+  await f.call('write',{path:target,content:draft(1)});
+  assert.equal(f.disk(target),draft(1));
+  assert.equal(await nextPrompt(f),'');
+});
