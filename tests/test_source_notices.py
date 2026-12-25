@@ -49,6 +49,16 @@ class NoticeTests(unittest.TestCase):
         for item in result['source_notices']:
             self.assertLessEqual(set(item), {'status', 'path', 'qualname'})
 
+    def test_moved_function_reports_index_time_position(self):
+        self.file.write_text('def other():\n    return 1\n\n' + ORIGINAL, encoding='utf-8')
+        for r in self.calls('normalize_key'):
+            self.assertTrue(any(x.get('qualname') == 'normalize_key' for x in r['claims']))
+            self.assertIn('index time', r['position_hint'])
+            self.assertIn('name', r['position_hint'])
+        self.file.write_text(ORIGINAL, encoding='utf-8')
+        for r in self.calls('normalize_key'):
+            self.assertNotIn('position_hint', r)
+
     def test_changed_sibling_missing_never_seen_and_reversion(self):
         for r in self.calls('normalize_key'):
             self.assertTrue(any(x.get('qualname') == 'normalize_key' for x in r['claims']))

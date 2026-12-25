@@ -25,7 +25,7 @@ function regular(root:string, file:string) {
 function observations(state:string,session:string,kind="script-observed") {
   return path.join(state,kind,sha(session));
 }
-export function rememberScript(state:string,session:string,rel:string,digest:string,kind:"python-observed"|"script-observed"|"work-basis"="script-observed") {
+export function rememberScript(state:string,session:string,rel:string,digest:string,kind:"python-observed"|"script-observed"|"work-basis"|"script-absence"="script-observed") {
   const dir=observations(state,session,kind);
   for(const d of [state,path.dirname(dir),dir]) {
     if(!fs.existsSync(d)) fs.mkdirSync(d,{mode:0o700,recursive:true});
@@ -69,30 +69,90 @@ function specifiers(ts:typeof TS, file:string, source:string) {
   return names;
 }
 
-export function staleScripts(root:string,state:string,session:string,target:string,projected:string) {
-  const stale:{path:string;stored_blob:string;current_source_blob:string|null}[]=[];
-  const dir=observations(state,session);
-  if(!fs.existsSync(dir)||fs.realpathSync(dir)!==dir||!local(root,target))return stale;
-  const ts:typeof TS=load("typescript"); // loaded only for edits after a verified script read
-  const options={moduleResolution:ts.ModuleResolutionKind.Bundler,allowJs:true};
+// Only an absent path component proves absence. In particular a dangling
+// symlink, an inaccessible directory or a non-file is not a deletion.
+export function absent(root:string,file:string) {
+  let at=root;
+  for (const name of path.relative(root,file).split(path.sep)) {
+    at=path.join(at,name);
+    const entry=fs.lstatSync(at,{throwIfNoEntry:false});
+    if (!entry) return true;
+    if (entry.isSymbolicLink() || (at!==file && !entry.isDirectory())) return false;
+  }
+  return false;
+}
+
+function resolveLocal(root:string,file:string,spec:string,attempts:Set<string>) {
+  if (spec.endsWith(".json")) {
+    const data=path.resolve(path.dirname(file),spec);
+    attempts.add(data);
+    return regular(root,data) ? data : undefined;
+  }
+  const ts:typeof TS=load("typescript");
   const host:TS.ModuleResolutionHost={
-    fileExists:f=>regular(root,f),
+    fileExists:f=>{ if (isScript(f)) attempts.add(f); return regular(root,f); },
     readFile:f=>regular(root,f)&&fs.statSync(f).size<=262144?fs.readFileSync(f,"utf8"):undefined,
   };
+  return ts.resolveModuleName(spec,file,{moduleResolution:ts.ModuleResolutionKind.Bundler,allowJs:true},host)
+    .resolvedModule?.resolvedFileName;
+}
+
+export interface AbsentImport { file:string; spec:string; replacement?:string; key:string; stamp:string }
+export function stillAbsent(root:string,rel:string,item:AbsentImport) {
+  try {
+    const missing=path.join(root,rel), attempts=new Set<string>();
+    const current=resolveLocal(root,item.file,item.spec,attempts);
+    return attempts.has(missing) && absent(root,missing) &&
+      (!current || regular(root,current)) && current===item.replacement;
+  } catch {return false;}
+}
+
+export function staleScripts(root:string,state:string,session:string,target:string,projected:string,scan?:{complete:boolean}) {
+  const stale:{path:string;stored_blob:string;current_source_blob:string|null; absent?:AbsentImport}[]=[];
+  const dir=observations(state,session);
+  if(!fs.existsSync(dir)||fs.realpathSync(dir)!==dir||!local(root,target))return stale;
+  const ts:typeof TS=load("typescript");
+  const missing=new Set<string>();
+  const accepted=observations(state,session,"script-absence");
   const seen=new Set([target]), queue:[string,string][]=[[target,projected]];
   let remaining=8*1024*1024;
+  let complete=true;
   while(queue.length && seen.size<=128) {
     const [file,source]=queue.shift()!;
     for(const spec of specifiers(ts,file,source)) {
-      if(seen.size>=128)break;
+      if(seen.size>=128) {complete=false;break;}
       // No package/declaration fallback for data, and no computed imports.
-      const dep=spec.endsWith(".json") ? path.resolve(path.dirname(file),spec)
-        : ts.resolveModuleName(spec,file,options,host).resolvedModule?.resolvedFileName;
+      const attempts=new Set<string>();
+      const dep=resolveLocal(root,file,spec,attempts);
+      // Ask the same resolver, not a basename search. Only previously read
+      // candidates actually probed before the current winner are relevant.
+      for (const candidate of attempts) {
+        if (candidate===dep || !local(root,candidate) || !isScriptInput(candidate)) continue;
+        const rel=path.relative(root,candidate).split(path.sep).join("/");
+        const before=observedScript(state,session,rel);
+        if (!before) continue;
+        if (!absent(root,candidate)) {
+          if (!regular(root,candidate)) throw Error("Unverified import");
+          continue;
+        }
+        const key=JSON.stringify([target,file,spec,rel]);
+        if (missing.has(key)) continue;
+        missing.add(key);
+        // A later full read of even identical bytes is a new observation.
+        // A copied state directory may conservatively require reconfirmation.
+        const record=fs.statSync(path.join(dir,sha(rel)),{bigint:true});
+        const stamp=sha(JSON.stringify([before,dep,String(record.ino),String(record.ctimeNs)]));
+        const marker=path.join(accepted,sha(key));
+        if (regular(state,marker) && fs.statSync(marker).size===64 &&
+            fs.readFileSync(marker,"utf8")===stamp) continue;
+        stale.push({path:rel,stored_blob:before,current_source_blob:null,
+          absent:{file,spec,replacement:dep,key,stamp}});
+      }
       if(!dep || seen.has(dep) || !isScriptInput(dep) || !regular(root,dep))continue;
       seen.add(dep);
       const rel=path.relative(root,dep).split(path.sep).join("/"), record=path.join(dir,sha(rel));
       const size=fs.statSync(dep).size;
-      if(size>remaining || size>2*1024*1024)continue;
+      if(size>remaining || size>2*1024*1024) {complete=false;continue;}
       const bytes=fs.readFileSync(dep);
       remaining-=bytes.length;
       if(regular(dir,record) && fs.statSync(record).size===40) {
@@ -104,6 +164,7 @@ export function staleScripts(root:string,state:string,session:string,target:stri
       if (isScript(dep)) queue.push([dep,bytes.toString("utf8")]);
     }
   }
+  if (scan) scan.complete=complete;
   return stale;
 }
 

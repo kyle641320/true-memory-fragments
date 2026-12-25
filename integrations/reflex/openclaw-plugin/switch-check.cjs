@@ -20,6 +20,11 @@ function inspect(root, direction) {
       !file.split(path.sep).some(x=>['','..','.','.tmf','.git','node_modules'].includes(x));
   }
   function check(kind, raw) {
+    if (kind === 'script-absence') {
+      if (!hex.test(raw)) throw Error('absence');
+      if (direction==='to-rc10') issues.add('rc10_cannot_check_missing_imports');
+      return;
+    }
     if (kind === 'script-observed') {
       if (!/^[a-f0-9]{40}$/.test(raw)) throw Error('digest');
       counts.script++;
@@ -49,7 +54,7 @@ function inspect(root, direction) {
   }
   try {
     const files=dir(root);
-    const kinds=['work-basis','python-observed','script-observed'];
+    const kinds=['work-basis','python-observed','script-observed','script-absence'];
     if (!files.some(x=>kinds.includes(x)||x==='claims'||x==='local_identity.json'))
       issues.add('no_recognized_state');
     for (const kind of kinds) {

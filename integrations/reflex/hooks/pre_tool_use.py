@@ -587,11 +587,15 @@ def check_hook(hook_input: dict) -> None:
                 # shared function index. Keep unknown and cross-file results.
                 calls = [i for i in call_result["stale_calls"] if i.get("path") != rel_path]
                 call_result = {**call_result, "stale_calls": calls, "fresh": not calls}
-            if hook_input.get("python_observations") or hook_input.get("python_read_blobs"):
+            reads = hook_input.get("python_read_blobs")
+            if suffix == ".py" and hook_input.get("python_reader"):
+                from implicit_dependencies import reader_blobs
+                reads = reader_blobs(state_root, hook_input["python_reader"], rel_path)
+            if hook_input.get("python_observations") or reads:
                 from implicit_dependencies import stale
                 source = new_text if tool_name == "write" else hook_input.get("projected_source")
                 extra = stale(repo_root, rel_path, source, hook_input.get("python_observations") or [],
-                              read_blobs=hook_input.get("python_read_blobs"), coverage=unchecked)
+                              read_blobs=reads, coverage=unchecked)
                 if extra:
                     call_result["fresh"] = False
                     call_result["stale_calls"].extend(extra)

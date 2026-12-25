@@ -43,7 +43,13 @@ class RetrieveResult:
 def source_fields(result: RetrieveResult) -> dict[str, Any]:
     """Additive surface: no duplicate payload on the ordinary fresh path."""
     notices = getattr(result, 'source_notices', None)
-    return {"source_notices": notices} if notices else {}
+    if not notices:
+        return {}
+    fields = {"source_notices": notices}
+    if result.claims and any(n.get("status") == "source_changed" for n in notices):
+        fields["position_hint"] = ("Line ranges are from index time. In changed files, "
+                                   "locate the symbol by name before relying on a range.")
+    return fields
 
 
 def compact_context(payload: dict[str, Any], budget: int) -> dict[str, Any]:

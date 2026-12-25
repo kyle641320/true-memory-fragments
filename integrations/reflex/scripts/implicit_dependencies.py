@@ -340,6 +340,46 @@ def _unchecked(report, reason, name):
         examples.append(name[:120])
 
 
+class ReaderBlobs:
+    """Lazy view of complete, paired reads; never treat discovery as a read."""
+
+    def __init__(self, state_root, reader, omit):
+        self.directory = Path(state_root) / 'script-observed' / reader
+        self.omit = omit
+        self.cache = {}
+
+    def __contains__(self, rel):
+        return self.get(rel) is not None
+
+    def get(self, rel):
+        if rel == self.omit:
+            return None
+        if rel not in self.cache:
+            key = hashlib.sha256(rel.encode('utf-8')).hexdigest()
+            record = self.directory / key
+            try:
+                if record.is_symlink() or not record.is_file():
+                    return None
+                if record.stat().st_size != 40:
+                    raise ValueError('Invalid Python observation')
+                digest = record.read_text(encoding='ascii')
+                if any(c not in '0123456789abcdef' for c in digest) or len(digest) != 40:
+                    raise ValueError('Invalid Python observation')
+            except FileNotFoundError:
+                return None
+            self.cache[rel] = digest
+        return self.cache[rel]
+
+
+def reader_blobs(state_root, reader, omit):
+    if not isinstance(reader, str) or len(reader) != 64 or any(c not in '0123456789abcdef' for c in reader):
+        return None
+    reads = ReaderBlobs(state_root, reader, omit)
+    if reads.directory.is_dir() and reads.directory.resolve() == reads.directory:
+        return reads
+    return None
+
+
 def _witness_path(use, reads):
     # A lexical hint for scheduling only. Resolve imports, aliases, coverage
     # and digests using the usual checks even if a path looks familiar.

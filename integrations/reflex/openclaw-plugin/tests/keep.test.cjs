@@ -44,7 +44,7 @@ function fixture(t) {
     return id(r.reason);
   }
   save(src);save('// old\n','cart.ts');
-  return {call,save,read,write,disk,keep,collide,hooks};
+  return {root,call,save,read,write,disk,keep,collide,hooks};
 }
 const receipt=()=>text('Successfully wrote '+Buffer.byteLength(draft)+' bytes to cart.ts');
 test('keep: explicit signal after verified read; not a write or shared permission',async t=>{
@@ -248,5 +248,24 @@ for(const phase of ['committed','failed','upstream changed','missing receipt','l
     const next=await f.write(draft+'// new task\n');
     if(phase==='committed')assert.equal(next.reason,undefined);
     else assert.match(next.reason,/need_read/);
+  });
+}
+
+for(const phase of ['error','no receipt','false success','reappeared','committed']){
+  test('absent import: only a matching write acknowledges absence, '+phase,async t=>{
+    const f=fixture(t),file=path.join(f.root,'price.ts');
+    await f.read();fs.unlinkSync(file);
+    const n=id((await f.write()).reason);
+    assert.equal(await f.keep(n),true);
+    const attempt=await f.write();
+    assert.equal(attempt.reason,undefined);
+    if (phase==='committed'||phase==='reappeared') f.save(draft,'cart.ts');
+    if (phase==='reappeared') f.save(changed);
+    if (phase!=='no receipt') await attempt.finish(phase==='error'?{isError:true}:receipt());
+    tmf.resetState();
+    if (phase==='reappeared') fs.unlinkSync(file);
+    const next=await f.write(draft+'// later\n');
+    if (phase==='committed') assert.equal(next.reason,undefined);
+    else assert.match(next.reason,/missing.*price\.ts/);
   });
 }

@@ -52,3 +52,11 @@ test('switch: unknown, incomplete or linked state is not a clean result',t=>{
   fs.symlinkSync(path.join(root,'record'),file);check();
   assert.throws(()=>inspect(root,'legacy'));
 });
+test('switch: absence markers require a compatible checker',t=>{
+  const {root,put}=fixture(t);
+  put('script-absence','f'.repeat(64));
+  assert.equal(inspect(root,'to-active').status,'no_known_format_conflict');
+  assert.equal(inspect(root,'to-rc10').status,'stop');
+  put('script-absence','broken');
+  assert.equal(inspect(root,'to-prepare').status,'stop');
+});

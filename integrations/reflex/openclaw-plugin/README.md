@@ -117,6 +117,21 @@ A matching successful receipt and verified disk contents for the entire operatio
 
 **Imports are checked separately.** A comment-only change, unrelated export or behavior-preserving rewrite in an imported file can still stop a correct proposal. Rereading alone does not select the old draft. In this checkout, the agent can keep it explicitly (see below). This preview is not recommended as a default hard stop for all projects.
 
+**Absent imports (local candidate).** An explicit relative JSON import or a
+local script path probed by the TypeScript resolver that this reader previously
+read in full can now produce a missing-path notice. If resolution falls back,
+the notice names the current candidate, not a guessed rename. It does not prove
+which module a runtime loader would select. Non-files and symlinks are not
+evidence of deletion. Dynamic specifiers and imports outside traversal limits
+remain outside this check.
+
+Remove the reference, or check the reported absence and explicitly keep the
+draft. A missing path needs no impossible Read; other changed files still do.
+The paired successful receipt, disk contents and absence must agree. Only
+then is a digest written in script-absence for this reader, target and import.
+This is not a stored authorization. A fresh read or copying the state directory
+can cause a new notice. The checker is not a filesystem lock.
+
 If the host permits `before_prompt_build` and provides `currentUserMessage`, the plugin also keeps the latest message in memory for that session. It can pass the text to a local Python helper for Java framework checks when `TMF_JAVA_CLASSPATH` is set. Some Java dependencies may go unrecognized without that context. The scripted TypeScript demo needs no conversation access. Review the [host's hook permissions](https://docs.openclaw.ai/plugins/hooks) before making any changes to them.
 
 ## What to do after a block
@@ -136,7 +151,7 @@ For example, the price module changed only a comment. You read the changed sourc
 
 The choice covers one attempt with that resulting file content, in that session and checkout. Another pending target in a patch needs its own decision. A new change, an expired notice or a failed attempt is not covered. No permanent exemption or separate decision history is created. The host may include tool calls in its normal conversation history. Use the latest notice if asked again.
 
-This tool is for OpenClaw block mode. Check that the agent can see `tmf_keep` (include it in any explicit tool allowlist). Hosts without the tool retain the existing retry rule. It does not override approval mode, missing sources, or unverified reads. A change to just the JS/TS target still follows the target-first rule above. TMF signals a change, not whether the decision is correct.
+This tool is for OpenClaw block mode. Check that the agent can see `tmf_keep` (include it in any explicit tool allowlist). Hosts without the tool retain the existing retry rule. It does not override approval mode or unverified reads. Only a verified absent local script import (including a JSON leaf) has the missing-path exception above. A change to just the JS/TS target still follows the target-first rule above. TMF signals a change, not whether the decision is correct.
 
 ### Interrupted work (rc10)
 
@@ -202,7 +217,7 @@ and use Node 24 with `node:sqlite` available. If the ledger cannot be used,
 new reservations fail closed (`identity_store_error`). Drain in-flight
 work before replacing the plugin; do not use a timer to forget IDs.
 The separate 4,096-entry cache of verified source pages is still bounded;
-evicting a read can reduce first-use coverage, not release a pending basis.
+eviction can lose partial pages or declaration coverage, not a confirmed Python whole-file digest.
 
 ### Python scan budget (rc11)
 
@@ -254,7 +269,7 @@ within one byte-identical version.
   mode honors records created in active mode but does not create new ones.
   Older builds including stock rc11 do not enforce these new Python target
   keys. Drain calls and finish or isolate outstanding work before downgrading.
-  First-use *cross-file* discovery still uses the bounded in-memory cache.
+  Active first-use cross-file checks also consult these digests by resolved path.
 
 ### Python protocol uses (rc11)
 
@@ -267,8 +282,7 @@ call without a saved edge, compare that file with the original blob. This
 does not attribute the change to a particular line. A comment or another
 change in the same file counts. A partial read alone is not a file witness.
 A verified self-write advances only an existing complete observation with
-a matching preimage, not another reader's. The first-use read cache is
-transient. Once blocked, the existing work-basis mechanism retains the
+a matching preimage, not another reader's. A process restart preserves complete file evidence for the same reader and checkout; partial pages remain transient. Once blocked, the existing work-basis mechanism retains the
 old blob across retries and restarts until a verified completion.
 
 For a deletion-only hunk in a Python caller, there is no added line

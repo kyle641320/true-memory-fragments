@@ -42,8 +42,10 @@ dependency should be checked. Untagged structural hashes keep their meaning.
 Do not rely on retroactive protection: a JSON file first seen only in
 prepare needs a new complete read in active. For Python in a warmed
 workspace, active can check a complete verified dependency read at first
-submission. Before a collision that read is process-local: reread after a
-switch. Once blocked, the saved file blob uses the existing work-basis format.
+submission. In this local build complete Python digests survive restarts
+with the same state root and reader identity; partial pages do not.
+Stock rc11 does not consult them after restart, nor does it implement the
+script-absence check. Do not assume identical reminder coverage on downgrade. Once blocked, the saved file blob uses the existing work-basis format.
 A durable declaration edge still needs a verified caller write. An older
 prepare build does not discover new edges or gain the expanded live-call
 capacity by reading the same state directory. Unsupported dynamic

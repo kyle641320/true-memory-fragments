@@ -797,3 +797,137 @@ test('Python target: verified CRLF read is independent of Git text conversion',a
   assert.match(await call('write',{path:file,content:next}),/Successfully wrote/);
   assert.equal(disk(file),next);
 });
+
+for (const tool of ['write','edit','apply_patch']) for (const dep of ['rate.ts','rate.json']) {
+  test('continuity: missing '+dep+' before '+tool,async t=>{
+    const {cwd,call,save,disk}=fixture(t);
+    const file='cart.ts', old='export const value=0;\n';
+    const draft="import rate from './"+dep.replace('.ts','.js')+"';\nexport const value=rate;\n";
+    const req=tool==='write'?{path:file,content:draft}:tool==='edit'?
+      {path:file,edits:[{oldText:old,newText:draft}]}:
+      {input:'*** Begin Patch\n*** Update File: cart.ts\n@@\n-'+old+draft.trimEnd().split('\n').map(s=>'+'+s+'\n').join('')+'*** End Patch'};
+    const original=dep.endsWith('ts')?'export default 1;\n':'1\n';
+    save(file,old);save(dep,original);
+    await call('read',{path:dep});
+    fs.renameSync(path.join(cwd,dep),path.join(cwd,'elsewhere'));
+    const msg=await call(tool,req);
+    assert.equal(disk(file),old);
+    assert.match(msg,/missing.*rate\./);
+    const n=notice(msg);
+    assert.equal(await call('tmf_keep',{notice:n},'b'),false);
+    assert.equal(await call('tmf_keep',{notice:n}),true);
+    assert.equal(disk(file),old);
+    await call(tool,req);
+    assert.equal(disk(file),draft);
+    tmf.resetState();
+    await call('write',{path:file,content:draft+'// next\n'});
+    assert.equal(disk(file),draft+'// next\n');
+    save(dep,original.replace('1','2'));
+    const again=await call('write',{path:file,content:draft});
+    assert.match(again,/need_read.*rate\./);
+    assert.equal(disk(file),draft+'// next\n');
+  });
+}
+test('continuity: removed import after missing notice is not an obligation',async t=>{
+  const {cwd,call,save,disk}=fixture(t);
+  save('x.ts','export default 0;\n');
+  save('a.ts','// old\n');await call('read',{path:'x.ts'});
+  fs.unlinkSync(path.join(cwd,'x.ts'));
+  assert.match(await call('write',{path:'a.ts',content:"import './x';\n"}),/missing.*x\.ts/);
+  await call('write',{path:'a.ts',content:'// gone\n'});
+  assert.equal(disk('a.ts'),'// gone\n');
+});
+test('continuity: first Python dependency after restart and unrelated page',async t=>{
+  const {cwd,file,call,save}=targetFixture(t);
+  await call('read',{path:file});
+  tmf.resetState();
+  save(file,targetSource.replace('元','分'));
+  await call('read',{path:file,limit:1});
+  const draft={path:'cart.py',content:'from price import rate\ntotal=rate()\n'};
+  const msg=await call('write',draft);
+  assert.equal(fs.existsSync(path.join(cwd,draft.path)),false);
+  assert.match(msg,/need_read.*price\.py/);
+  await call('read',{path:file});
+  assert.equal(await call('tmf_keep',{notice:notice(msg)}),true);
+  assert.match(await call('write',draft),/Successfully wrote/);
+});
+
+test('continuity: a fallback is named; changing resolution cancels keep',async t=>{
+  const {cwd,call,save,disk}=fixture(t);
+  save('price.ts','export default 12;\n');
+  save('view.ts','// old\n');
+  const req={path:'view.ts',content:"import price from './price.js';\n"};
+  await call('read',{path:'price.ts'});
+  fs.unlinkSync(path.join(cwd,'price.ts'));
+  save('price.js','export default 50;\n');
+  const msg=await call('write',req);
+  assert.match(msg,/missing.*price\.ts.*now resolves to.*price\.js/);
+  const n=notice(msg);
+  fs.unlinkSync(path.join(cwd,'price.js'));
+  assert.equal(await call('tmf_keep',{notice:n}),false);
+  const n2=notice(await call('write',req));
+  assert.equal(await call('tmf_keep',{notice:n2}),true);
+  save('price.ts','export default 15;\n');
+  assert.match(await call('write',req),/need_read.*price\.ts/);
+  assert.equal(disk('view.ts'),'// old\n');
+});
+
+test('continuity: mixed missing and changed, restart, sibling scope and return',async t=>{
+  const {cwd,call,save,disk}=fixture(t);
+  const a='a.json', b='b.ts', file='cart.ts';
+  save(a,'1\n'); save(b,'export default 1;\n'); save(file,'// old\n');
+  for (const path of [a,b]) await call('read',{path});
+  fs.unlinkSync(path.join(cwd,a));save(b,'export default 2;\n');
+  const req={path:file,content:"import './a.json'; import './b';\n"};
+  const msg=await call('write',req);
+  assert.match(msg,/missing.*a\.json.*Read current: b\.ts/);
+  const n=notice(msg);
+  assert.equal(await call('tmf_keep',{notice:n}),false);
+  await call('read',{path:b});
+  assert.equal(await call('tmf_keep',{notice:n}),true);
+  tmf.resetState();
+  assert.equal(await call('tmf_keep',{notice:n}),false);
+  const retry=notice(await call('write',req));
+  assert.equal(disk(file),'// old\n');
+  await call('read',{path:b});
+  assert.equal(await call('tmf_keep',{notice:retry}),true);
+  await call('write',req);assert.equal(disk(file),req.content);
+  assert.match(await call('write',{...req,path:'other.ts'}),/missing.*a\.json/);
+  save(a,'1\n');await call('read',{path:a});fs.unlinkSync(path.join(cwd,a));
+  assert.match(await call('write',{...req,content:req.content+'// again\n'}),/missing.*a\.json/);
+});
+
+test('continuity: absence never inferred from partial or other reader',async t=>{
+  const {cwd,call,save,disk}=fixture(t);
+  save('x.ts','// one\nexport default 12;\n');
+  await call('read',{path:'x.ts'},'b');
+  await call('read',{path:'x.ts',limit:1});
+  fs.unlinkSync(path.join(cwd,'x.ts'));
+  const req={path:'view.ts',content:"import './x';\n"};
+  await call('write',req);assert.equal(disk(req.path),req.content);
+});
+test('continuity: a prior changed dependency disappears, then its import is removed',async t=>{
+  const {cwd,call,save,disk}=fixture(t);
+  save('x.ts','export default 0;\n');
+  save('a.ts','// old\n');await call('read',{path:'x.ts'});
+  const req={path:'a.ts',content:"import './x';\n"};
+  save('x.ts','export default 1;\n');
+  assert.match(await call('write',req),/need_read.*x\.ts/);
+  fs.unlinkSync(path.join(cwd,'x.ts'));
+  assert.match(await call('write',req),/missing.*x\.ts/);
+  tmf.resetState();
+  assert.match(await call('write',{path:'a.ts',content:'// gone\n'}),/Successfully wrote/);
+  assert.equal(disk('a.ts'),'// gone\n');
+});
+test('continuity: a linked import cannot count as a confirmed absence',async t=>{
+  const {cwd,call,save,disk}=fixture(t);
+  save('price.ts','export default 1;\n');
+  save('view.ts','// old\n');
+  await call('read',{path:'price.ts'});
+  fs.renameSync(path.join(cwd,'price.ts'),path.join(cwd,'other.ts'));
+  fs.symlinkSync('other.ts',path.join(cwd,'price.ts'));
+  const msg=await call('write',{path:'view.ts',content:"import './price';\n"});
+  assert.match(msg,/could not be verified/);
+  assert.doesNotMatch(msg,/missing|tmf_keep/);
+  assert.equal(disk('view.ts'),'// old\n');
+});
