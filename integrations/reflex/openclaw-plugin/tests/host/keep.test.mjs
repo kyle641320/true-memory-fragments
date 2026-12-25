@@ -455,3 +455,72 @@ test('route probe: current host hook without creating a file or read basis',asyn
   const cfg={repos:[{repoRoot:cwd}]};
   assert.equal(tmf.runPreToolUse({toolName:'read',params:{path:path.join(sandbox,file)}},cwd,cfg),undefined);
 });
+
+for (const tool of ['write','edit','apply_patch']) {
+  test('first Python use: '+tool+' must compare the reader before establishing any edge',async t=>{
+    const {cwd,call,save,disk,run}=fixture(t);
+    const dep='price.py',target='cart.py',before='total = 0\n';
+    const unit='class Price:\n    def __len__(self):\n        return 3  # yuan\n';
+    const body='from price import Price\ntotal = len(Price())\n';
+    save(dep,unit);save(target,before);
+    run(python,path.join(root,'integrations/reflex/scripts/local_warm.py'),cwd,dep,'--state-root',path.join(cwd,'.tmf'));
+    const params=tool==='write'?{path:target,content:body}:tool==='edit'?
+      {path:target,edits:[{oldText:before,newText:body}]}:
+      {input:'*** Begin Patch\n*** Update File: cart.py\n@@\n-'+before+'+from price import Price\n+total = len(Price())\n*** End Patch'};
+    assert.equal(await call('read',{path:dep}),unit);
+    assert.equal(await call('read',{path:target}),before);
+    const v2=unit.replace('yuan','fen');
+    await call('write',{path:dep,content:v2},'b');
+    assert.equal(disk(dep),v2);
+    const first=await call(tool,params);
+    assert.match(first,/need_read/);assert.match(first,/price\.py/);assert.equal(disk(target),before);
+    assert.equal(await call('read',{path:dep}),v2);
+    assert.equal(await call('tmf_keep',{notice:notice(first)}),true);
+    tmf.resetState();
+    const retry=await call(tool,params);
+    assert.match(retry,/need_read/);assert.equal(disk(target),before);
+    assert.equal(await call('read',{path:dep}),v2);
+    assert.equal(await call('tmf_keep',{notice:notice(retry)}),true);
+    await call(tool,params);
+    assert.equal(disk(target),body);assert.equal(tmf.debugState().pending,0);
+    tmf.resetState();
+    const next=body.replace('len(Price())','len(Price())+1');
+    await call('write',{path:target,content:next});
+    assert.equal(disk(target),next);
+    await call('write',{path:dep,content:unit},'b');
+    assert.equal(disk(dep),unit);
+    assert.match(await call('write',{path:target,content:body}),/need_read/);
+    assert.equal(disk(target),next);
+  });
+}
+
+test('first Python use: no cross-session, partial or shadowed evidence',async t=>{
+  const {cwd,call,save,disk,run}=fixture(t);
+  const dep='price.py',unit='def rate():\n    return 3  # yuan\n';
+  const draft='from price import rate\ndef f(): return rate()\n';
+  save(dep,unit);
+  run(python,path.join(root,'integrations/reflex/scripts/local_warm.py'),cwd,dep,'--state-root',path.join(cwd,'.tmf'));
+  await call('read',{path:dep},'reader');
+  await call('read',{path:dep,offset:1,limit:1},'partial');
+  await call('write',{path:dep,content:unit.replace('yuan','fen')},'peer');
+  for(const who of ['other','partial','reader']){
+    const file=who+'.py',content=who==='reader'?draft.replace('f()','f(rate)'):draft;
+    await call('write',{path:file,content},who);
+    assert.equal(disk(file),content);
+  }
+});
+
+test('first Python use: a confirmed self-write updates only the complete reader',async t=>{
+  const {cwd,call,save,disk,run}=fixture(t);
+  const dep='amount.py',v1='def amount():\n    return 12  # yuan\n';
+  const v2=v1.replace('yuan','fen');
+  const draft='from amount import amount\ndef price(): return amount()\n';
+  save(dep,v1);
+  run(python,path.join(root,'integrations/reflex/scripts/local_warm.py'),cwd,dep,'--state-root',path.join(cwd,'.tmf'));
+  for (const who of ['a','b']) assert.equal(await call('read',{path:dep},who),v1);
+  await call('edit',{path:dep,edits:[{oldText:'yuan',newText:'fen'}]},'a');
+  assert.equal(disk(dep),v2);
+  assert.match(await call('write',{path:'mine.py',content:draft},'a'),/Successfully wrote/);
+  assert.match(await call('write',{path:'other.py',content:draft},'b'),/need_read/);
+  assert.equal(fs.existsSync(path.join(cwd,'other.py')),false);
+});

@@ -38,7 +38,7 @@ interface MutationBatch {
   fingerprint:string; root:string; scope:string; plan:MutationPlan;
   candidates:MutationCandidate[]; observations:Set<string>; restored:RestoredBasis[];
 }
-interface SourceAttempt {path:string; expected:string; tool:string; scope:string; window?:string}
+interface SourceAttempt {beforeBlob?:string; path:string; expected:string; tool:string; scope:string; window?:string}
 
 const pending = new Map<string, Pending>();
 const reads = new Map<string, ReadCandidate[]>();
@@ -47,11 +47,11 @@ const sourceAttempts = new Map<string,SourceAttempt>();
 const rejected = {read:0, projection:0, receipt:0, postimage:0, upstream:0};
 /** Process-local diagnostics only. Never include source, paths or identities. */
 export function debugReceiptRejections() { return {...rejected}; }
-// No eviction: late public receipts have no invocation-instance token. This
-// registry survives cleanup/reset but NOT module/process replacement.
+// Only in-flight calls occupy slots. Past tuples must remain unavailable:
+// the public after-hook has no invocation-instance token.
 export const RECEIPT_IDENTITY_CAPACITY = 4096;
 const MAX_IDENTITY_LENGTH = 256;
-const identities = new Map<string, { tool: string; sessionId?: string; tainted: boolean }>();
+const identities = new Map<string, { tool: string; sessionId?: string; sessionKey?:string; tainted?: boolean }>();
 
 function inside(candidate: string, root: string): boolean {
   const c = path.resolve(candidate), r = path.resolve(root);
@@ -104,21 +104,68 @@ function callKey(ctx: HookContext, event: any): string | undefined {
   const session=values.sessionKey || values.sessionId;
   return session && values.runId && values.toolCallId ? JSON.stringify([session,values.runId,values.toolCallId]) : undefined;
 }
-function reserveIdentity(key:string|undefined, tool:string, sessionId?:string): string|undefined {
+// Store only fingerprints, not paths, source text or raw call IDs. Keep the
+// small case allocation-only. For long lifetimes use an anonymous temporary
+// SQLite database with a bounded page cache, private to this module instance.
+// Do not evict by age: a very late receipt must not match a reused tuple.
+const recent = new Set<string>();
+let ledger:import("node:sqlite").StatementSync|undefined;
+function firstReservation(key:string):boolean {
+  const digest=crypto.createHash("sha256").update(key).digest();
+  if (!ledger) {
+    const hex=digest.toString("hex");
+    if (recent.has(hex)) return false;
+    if (recent.size<RECEIPT_IDENTITY_CAPACITY) {
+      recent.add(hex);
+      return true;
+    }
+    const sqlite=process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
+    const db=new sqlite.DatabaseSync("");
+    try {
+      db.exec("PRAGMA cache_size=-1024; CREATE TABLE used (id BLOB PRIMARY KEY) WITHOUT ROWID");
+      const insert=db.prepare("INSERT INTO used VALUES (?) ON CONFLICT(id) DO NOTHING");
+      db.exec("BEGIN");
+      for (const h of recent) insert.run(Buffer.from(h,"hex"));
+      db.exec("COMMIT");
+      ledger=insert;
+      recent.clear();
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+  }
+  return ledger.run(digest).changes===1;
+}
+
+function releaseIdentity(key:string) {
+  identities.delete(key);
+  reads.delete(key);
+  mutations.delete(key);
+  sourceAttempts.delete(key);
+}
+
+function reserveIdentity(key:string|undefined, tool:string, sessionId?:string, sessionKey?:string): string|undefined {
   if (!key) return "identity_missing_or_mismatched";
   const prior=identities.get(key);
   if (prior) {
+    // A duplicate invalidates both attempts, but is not a completion.
     prior.tainted=true;
     reads.delete(key); mutations.delete(key); sourceAttempts.delete(key);
     return "identity_reused";
   }
   if (identities.size>=RECEIPT_IDENTITY_CAPACITY) return "identity_capacity";
-  identities.set(key,{tool,sessionId,tainted:false});
+  try {
+    if (!firstReservation(key)) return "identity_reused";
+  } catch { return "identity_store_error"; }
+  identities.set(key,{tool,sessionId,sessionKey});
   return undefined;
 }
 function identityBlock(code:string):any {
   // Ambiguous identity is not safely overridable with approval.
-  return {block:true,blockReason:`TMF dual gate [${code}]: receipt identity unavailable; use unique session/run/tool-call IDs. Registry exhaustion requires a quiescent isolated lifecycle, not TTL retry.`};
+  const reason=code==="identity_capacity" ? "All receipt slots are in flight; drain calls first." :
+    code==="identity_store_error" ? "Receipt history unavailable; check Node SQLite and temporary storage." :
+    "Use unique session/run/tool-call IDs.";
+  return {block:true,blockReason:`TMF dual gate [${code}]: ${reason}`};
 }
 function expire(now=Date.now()): void {
   for (const [key,value] of pending) if (value.expiresAt <= now && !value.collision.java_uses?.length) pending.delete(key);
@@ -183,7 +230,12 @@ function checkSource(event:any,cwd:string,config:PluginConfig,repo:RepoConfig,se
   // current reader's verified pages can qualify that refresh as a reread.
   const javaReads=file?.endsWith(".java") && mutationTools.has(tool) && process.env.TMF_JAVA_CLASSPATH
     ? Object.fromEntries(verifiedSources(session,repoKey(repo),".java")) : undefined;
+  // Per-reader evidence, independent of any peer refresh of the shared index.
+  // First-use discovery is opt-in. Established edges still work in prepare.
+  const pythonReads=file?.endsWith(".py") && mutationTools.has(tool) && repo.sourceRollout==="active"
+    ? completePythonReads(session,repoKey(repo),path.relative(root,file).split(path.sep).join("/")) : undefined;
   const payload=JSON.stringify({tool_name:tool,tool_input:input,cwd,python_observations:observations,
+    python_read_blobs:pythonReads,
     java_verified_reads:javaReads,projected_source:file?.endsWith(".py") ? projected : undefined});
   const env:NodeJS.ProcessEnv={...process.env,TMF_WORKTREE:config.tmfRoot||path.resolve(integrationRoot,"../.."),TMF_STATE_ROOT:canonicalRepo(repo).stateRoot,TMF_REFLEX_NODE:process.execPath};
   const proc=spawnSync(config.python||"python3",[path.join(integrationRoot,"hooks","pre_tool_use.py")],{input:payload,encoding:"utf8",env});
@@ -679,7 +731,16 @@ function finishRead(key:string,event:any,cwd:string,config:PluginConfig):void {
   }
 }
 // Only verified intervals are held here, never file contents or fragments across versions.
-const sourcePages=new Map<string,{session:string;sha:string;pages:[number,number][]}>();
+const sourcePages=new Map<string,{session:string;sha:string;pages:[number,number][];blob?:string}>();
+function completePythonReads(session:string,scope:string,omit:string) {
+  const result:Record<string,string>=Object.create(null);
+  for (const [id,source] of sourcePages) {
+    if (source.session!==session || !source.blob) continue;
+    const [,owner,rel]=JSON.parse(id);
+    if (owner===scope && rel!==omit) result[rel]=source.blob;
+  }
+  return result;
+}
 function verifiedSources(session:string,scope:string,suffix:string,omit?:string) {
   const entries=[];
   for (const [id,source] of sourcePages) {
@@ -731,7 +792,10 @@ function recordSource(key:string, event:any, config:PluginConfig, target:NonNull
     const complete=pages[0][0]===1 && pages[0][1]>=count;
     if(!complete || !isScriptInput(target.file)) {
       if(sourcePages.size>=RECEIPT_IDENTITY_CAPACITY) sourcePages.delete(sourcePages.keys().next().value!);
-      sourcePages.set(id,{session,sha:attempt.expected,pages});
+      // Keep the existing work-basis format. Hash only verified, complete bytes.
+      const blob=complete && target.file.endsWith(".py") && target.repo.sourceRollout==="active"
+        ? crypto.createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest("hex") : undefined;
+      sourcePages.set(id,{session,sha:attempt.expected,pages,blob});
     }
     if(target.file.endsWith(".py") || !complete) ranges=pages;
     if(isScriptInput(target.file)) {
@@ -748,6 +812,17 @@ function recordSource(key:string, event:any, config:PluginConfig, target:NonNull
   }
   if(target.file.endsWith(".py")) {
     if(action==="write" && bytes.length<=1048576) {
+      const id=JSON.stringify([session,attempt.scope,target.rel]);
+      const prior=sourcePages.get(id);
+      if (prior?.blob && prior.blob===attempt.beforeBlob) {
+        const blob=crypto.createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest("hex");
+        const source=bytes.toString("utf8");
+        const count=source.split("\n").length-Number(source.endsWith("\n"));
+        deferred?.push(()=>{
+          if (sourcePages.get(id)===prior)
+            sourcePages.set(id,{session,sha:attempt.expected,blob,pages:count ? [[1,count]] : []});
+        });
+      }
       const {repoRoot:root,stateRoot:state}=canonicalRepo(target.repo);
       const entries=verifiedSources(session,attempt.scope,".py",target.rel);
       const previous=effectiveEdges(state,session,target.rel,pending.get(pendingKey(session,target.repo,target.file)));
@@ -788,7 +863,18 @@ function prepareMutation(key:string,event:any,items:any[],cwd:string,config:Plug
   if (!repo) throw Error("Missing mutation scope");
   const root=repo.repoRoot, scope=repoKey(repo), tool=String(event.toolName).toLowerCase();
   const params=event.params||{};
-  const plan=mutationPlan(tool,params,root,cwd,file,bases);
+  // Only carry a complete observation across a self-write if the actual
+  // edit input is still the version read by this session. mutationPlan
+  // rechecks the exact input used to project edits and patch hunks.
+  const watched=new Map(bases);
+  const session=JSON.parse(key)[0] as string;
+  for (const target of observations) {
+    if (!target.endsWith(".py")) continue;
+    const rel=path.relative(root,target).split(path.sep).join("/");
+    const prior=sourcePages.get(JSON.stringify([session,scope,rel]));
+    if (prior?.blob && blobSha(target)===prior.blob) watched.set(target,prior.blob);
+  }
+  const plan=mutationPlan(tool,params,root,cwd,file,watched);
   for (const target of plan.expected.keys()) {
     const owner=route(target,config.repos||[]);
     if (!owner || repoKey(owner)!==scope) throw Error("Ambiguous mutation scope");
@@ -860,7 +946,8 @@ function finishMutation(key:string, event:any, cwd:string, config:PluginConfig):
       const target=sourceTarget(item,cwd,config);
       if (!target || !observations.has(target.file) || (plan.changed && !plan.changed.has(target.file))) continue;
       const expected=plan.expected.get(target.file);
-      if (expected && recordSource(key,item,config,target,{path:target.rel,scope,tool,expected},deferred))
+      const beforeBlob=plan.scripts?.get(target.file)?.before;
+      if (expected && recordSource(key,item,config,target,{path:target.rel,scope,tool,expected,beforeBlob},deferred))
         confirmed.add(target.file);
     }
   }
@@ -879,7 +966,7 @@ function finishMutation(key:string, event:any, cwd:string, config:PluginConfig):
   if (verified && plan.scripts) {
     const session=JSON.parse(key)[0] as string;
     for (const [file,{before,after}] of plan.scripts) {
-      if (plan.changed && !plan.changed.has(file)) continue;
+      if (file.endsWith(".py") || (plan.changed && !plan.changed.has(file))) continue;
       const repo=route(file,config.repos||[]);
       if (!repo || repoKey(repo)!==scope) return;
       const rel=path.relative(root,file).split(path.sep).join("/");
@@ -918,8 +1005,20 @@ export function runPreToolUse(event:any,cwd:string,config:PluginConfig,ctx:HookC
   }
   if (!targets.length) return;
   const key=callKey(ctx,event);
-  const error=reserveIdentity(key,tool,ctx.sessionId??event.sessionId);
+  const error=reserveIdentity(key,tool,ctx.sessionId??event.sessionId,ctx.sessionKey??event.sessionKey);
   if (error || !key) return identityBlock(error||"identity_missing_or_mismatched");
+  let dispatched=false;
+  try {
+    const decision=prepareCall(key,tool,targets,items,event,cwd,config,ctx);
+    dispatched=!decision?.block && !decision?.requireApproval;
+    return decision;
+  } finally {
+    if (!dispatched) releaseIdentity(key);
+  }
+}
+
+function prepareCall(key:string,tool:string,targets:RoutedTarget[],items:any[],event:any,cwd:string,
+                     config:PluginConfig,ctx:HookContext):any {
   // Explicit read-only diagnostic, after normal routing and call identity.
   // Never synthesize read evidence or intercept a real file.
   if (tool==="read" && targets.length===1) {
@@ -977,11 +1076,19 @@ export function runAfterToolCall(event:any,cwd:string,config:PluginConfig,ctx:Ho
   const key=callKey(ctx,event);
   if (!key) return;
   const owner=identities.get(key);
-  if (!owner || owner.tainted || owner.sessionId!==(ctx.sessionId??event.sessionId) ||
+  if (!owner || owner.sessionId!==(ctx.sessionId??event.sessionId) ||
       owner.tool!==String(event.toolName||"").toLowerCase()) return;
-  if (owner.tool!=="read") {
+  try {
+    if (!owner.tainted) completeCall(key,owner.tool,event,cwd,config,debug);
+  } finally {
+    releaseIdentity(key);
+  }
+}
+function completeCall(key:string,tool:string,event:any,cwd:string,config:PluginConfig,
+                      debug?: (message:string)=>void) {
+  if (tool!=="read") {
     const count=finishMutation(key,event,cwd,config);
-    if (count) debug?.("TMF verified "+owner.tool+" receipt and postimages; cleared "+count+" pending target(s).");
+    if (count) debug?.("TMF verified "+tool+" receipt and postimages; cleared "+count+" pending target(s).");
     return;
   }
   const attempt=sourceAttempts.get(key); sourceAttempts.delete(key);
@@ -1000,12 +1107,22 @@ export function cleanupSession(event:any,ctx:HookContext={}):void {
   }
   const session=ctx.sessionKey ?? event?.sessionKey;
   if (!session) return;
+  const sessionId=ctx.sessionId ?? event?.sessionId;
   currentTasks.delete(session);
   for(const [id,entry] of sourcePages) if(entry.session===session) sourcePages.delete(id);
-  for(const id of sourceAttempts.keys()) if(JSON.parse(id)[0]===session) sourceAttempts.delete(id);
+  for (const [id,owner] of identities) {
+    // A fallback sessionId can equal another session's explicit key.
+    // Only retire a slot on a matching lifecycle, not a guessed alias.
+    if (owner.sessionKey!==session) continue;
+    if (owner.sessionId===sessionId) releaseIdentity(id);
+    else if (!owner.sessionId || !sessionId) {
+      sourceAttempts.delete(id);
+      mutations.delete(id);
+    }
+  }
   for(const [key,value] of pending) if(value.cleanupKey===session) pending.delete(key);
   expire(); // Discard read candidates for every removed target.
-  for(const key of mutations.keys()) if(JSON.parse(key)[0]===session) mutations.delete(key);
+
 }
 export function debugState():any { expire(); return {pending:pending.size,reads:reads.size,mutations:[...mutations.values()].filter(b=>b.candidates.length).length}; }
 /** Clear transient state only. Never reopen a previously seen receipt tuple. */

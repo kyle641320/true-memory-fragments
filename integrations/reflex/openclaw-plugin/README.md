@@ -184,9 +184,40 @@ For an already recorded Java dependency, a successful peer write can refresh the
 
 Use the Python interpreter that the plugin will run. For Java, install the extra from the checkout root with `python3 -m pip install -e ".[java]"` in the intended virtual environment. For Python or Java file checks, warm the target project with `python3 -m tmf.cli warm --repo /absolute/path/to/task-repo`. The local TypeScript demo does not require an index.
 
-**Operational limit.** The plugin checks session, run and tool-call identities so a delayed or reused result cannot silently refresh a different attempt. Missing or reused identities can block calls. One loaded plugin instance retains up to 4,096 receipt identities across sessions. At capacity it can refuse new covered calls with `identity_capacity`. Pending recovery state is in memory, so a process replacement is not a transparent continuation. Evaluate this limit before long-running use.
+**Operational limit (unreleased).** One plugin instance admits up to 4,096
+simultaneously outstanding protected calls, not 4,096 lifetime operations.
+Completion (including a matching error), refusal by this hook, or a matching
+session end frees the live slot. Missing receipts can still exhaust the live
+limit (`identity_capacity`). A session ID alone is not a session-end key.
+Do not recycle a session/run/tool-call tuple: the hook rejects reuse even
+after a slot is released, rather than assigning late results to a new call.
+
+Because the after-hook does not guarantee a fresh attempt ID, one fingerprint
+per admitted tuple is retained for the **loaded module lifetime**. The first
+4,096 fit in an in-memory set. The next new tuple moves them to a private
+temporary Node SQLite database (no application table of raw identifiers,
+paths or source; 1 MiB requested page cache). This bounds the live map,
+**not total storage**. Allow temporary storage proportional to total calls
+and use Node 24 with `node:sqlite` available. If the ledger cannot be used,
+new reservations fail closed (`identity_store_error`). Drain in-flight
+work before replacing the plugin; do not use a timer to forget IDs.
+The separate 4,096-entry cache of verified source pages is still bounded;
+evicting a read can reduce first-use coverage, not release a pending basis.
 
 ### Python protocol uses (unreleased)
+
+With `sourceRollout: "active"` in a warmed repository, the first write,
+edit or patch can already trigger a reminder **before** a caller has been
+successfully written. A complete verified Python file read in this session
+and repository (including pages of one version) supplies the old file blob.
+When a changed part of the draft resolves to a supported direct or protocol
+call without a saved edge, compare that file with the original blob. This
+does not attribute the change to a particular line. A comment or another
+change in the same file counts. A partial read alone is not a file witness.
+A verified self-write advances only an existing complete observation with
+a matching preimage, not another reader's. The first-use read cache is
+transient. Once blocked, the existing work-basis mechanism retains the
+old blob across retries and restarts until a verified completion.
 
 A call such as `len(Bucket())` can depend on `Bucket.__len__` even though the caller
 never spells out that method. In a warmed project, read the complete implementation
@@ -200,6 +231,8 @@ with one positional argument, iteration, membership tests, subscript reads
 and left-hand addition. Detection uses a syntactic candidate, not a runtime
 dispatch trace. It follows explicit local imports, simple re-exports, bounded
 single inheritance and unique local assignments inside top-level functions.
+Simple module-level assignments and expression statements are also scanned
+for source-v1 bindings.
 OpenClaw also binds an unambiguous direct call to a locally imported,
 undecorated Python function. For new verified bindings the parser locates
 the declaration; the fingerprint uses the full physical lines from the
@@ -211,8 +244,8 @@ Rereading or choosing to keep cannot advance a pending target's basis
 without the corresponding verified write. This does not migrate the core
 retrieval index or change its token hashes.
 
-This is not a full call graph. A read without a subsequent confirmed caller write
-does not arm this path. Attribute fallback, dynamic overrides, indirect factories,
+This is not a full call graph. Only a confirmed caller write can establish
+a lasting Python declaration edge. Attribute fallback, dynamic overrides, indirect factories,
 ambiguous inheritance, unsupported constructor branches, missing or renamed
 declarations, arbitrary import resolution and edits outside these hooks may be
 missed. Unknown dispatch is not proof of safety. Module constants remain outside this new binding.

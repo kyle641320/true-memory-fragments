@@ -156,6 +156,10 @@ def _protocol_uses(tree, rel, rows, counts, imports, direct):
                  and counts[n.name] == 1 and not n.decorator_list}
     todo = [fn for fn in functions.values() if rows is None or
             not rows.isdisjoint(range(fn.lineno, fn.end_lineno + 1))]
+    # Module-level calls have no enclosing FunctionDef. Resolve only plain
+    # expression/assignment statements, never descend into a nested scope.
+    if direct:
+        todo.append(tree)
     visited, calls = set(), {}
     module_writes = _attribute_writes(tree)
     for fn in todo:
@@ -168,7 +172,12 @@ def _protocol_uses(tree, rel, rows, counts, imports, direct):
         scope = {k: v for k, v in imports.items() if not local[k]}
         scope.update(aliases)
         local_writes = _attribute_writes(fn)
-        for node in _names(fn):
+        body = fn
+        if fn is tree:
+            statements = [n for n in tree.body if isinstance(n, (ast.Assign, ast.AnnAssign, ast.Expr))
+                          and (rows is None or not rows.isdisjoint(range(n.lineno, n.end_lineno + 1)))]
+            body = ast.Module(body=statements, type_ignores=[])
+        for node in _names(body):
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                     and not local[node.func.id] and node.func.id in functions):
                 todo.append(functions[node.func.id])
@@ -652,8 +661,8 @@ def _current(root, item):
     return _function_hash(fn) if fn else None
 
 
-def stale(root, rel, projected, records):
-    if not records or not isinstance(projected, str):
+def stale(root, rel, projected, records, *, read_blobs=None):
+    if not (records or read_blobs) or not isinstance(projected, str):
         return []
     root = Path(root).resolve()
     try:
@@ -661,7 +670,7 @@ def stale(root, rel, projected, records):
     except (SyntaxError, ValueError, RecursionError):
         return []
     rows = changed_rows(root, rel, projected)
-    direct = any(x.get('basis') == 'source-v1' for x in records)
+    direct = bool(read_blobs) or any(x.get('basis') == 'source-v1' for x in records)
     uses = {_signature(u): u for u in _uses(tree, rel, rows, direct=direct)}
     src = _Sources(root, {})
     out = []
@@ -687,6 +696,29 @@ def stale(root, rel, projected, records):
         if digest != item['digest']:
             out.append(dict(path=item['path'], qualname=item['qualname'], details=[reason],
                             implicit={**item, 'current': digest}))
+    if read_blobs:
+        # A first submission has no confirmed per-caller edge yet. Resolve the
+        # draft locally, but never count resolution itself as a verified read.
+        # Existing observations take priority over a more recent file read.
+        known = {item['use'] for item in records}
+        checked = set()
+        for sig, use in uses.items():
+            if sig in known or use[0] not in ('protocol', 'imported'):
+                continue
+            target = _bound_target(src, use)
+            if not target:
+                continue
+            path = target[0]
+            before = read_blobs.get(path)
+            if not before or path in checked:
+                continue
+            checked.add(path)
+            data = src.data[path]
+            current = hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
+            if before != current:
+                # A whole-file digest cannot identify which lines changed.
+                out.append(dict(path=path, qualname=None, stored_blob=before,
+                                details=['previously read Python file changed']))
     return out
 
 

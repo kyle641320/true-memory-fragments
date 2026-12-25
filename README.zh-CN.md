@@ -61,7 +61,7 @@ node demo.cjs
 - [OpenClaw 接入指南](integrations/reflex/openclaw-plugin/README.md)列出了安装、仓库配置、验证和撤销步骤。单独安装 [PyPI rc10](https://pypi.org/project/true-memory-fragments/0.1.0rc10/) 或接入 MCP 不会开启写入拦截。
 - [Claude Code 钩子](integrations/reflex/README.md)和 [MCP 查询](docs/early-preview.md)有各自的用途和覆盖范围。
 - Agent 必须能在当前工作区看到依赖变化。另一个分支尚未同步的改动、未观察到的输入、动态调用和绕过钩子的写入都可能漏掉。
-- 单个插件实例最多保留 4,096 个调用标识。长时间运行前请先了解[容量限制](integrations/reflex/openclaw-plugin/README.md#coverage-and-limits)。放行后仍要运行项目测试。
+- 本地候选版：预热后按仓库开启 active，首次提交可核对本人完整读过的 Python 依赖。4,096 限制改为同时在途调用；已用编号的摘要仍随累计调用增长，超过阈值依赖 Node SQLite 临时存储。长时间运行前请先了解[容量限制](integrations/reflex/openclaw-plugin/README.md#coverage-and-limits)。放行后仍要运行项目测试。
 
 ## 在自己的项目里试过？
 

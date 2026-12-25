@@ -25,8 +25,13 @@ and selected resources. The option controls discovery, not whether a known
 dependency should be checked. Untagged structural hashes keep their meaning.
 
 Do not rely on retroactive protection: a JSON file first seen only in
-prepare needs a new complete read in active. Python needs verified reads
-and a successfully written caller in a warmed workspace. Unsupported dynamic
+prepare needs a new complete read in active. For Python in a warmed
+workspace, active can check a complete verified dependency read at first
+submission. Before a collision that read is process-local: reread after a
+switch. Once blocked, the saved file blob uses the existing work-basis format.
+A durable declaration edge still needs a verified caller write. An older
+prepare build does not discover new edges or gain the expanded live-call
+capacity by reading the same state directory. Unsupported dynamic
 dispatch, missing evidence and changes outside the tool hooks remain outside
 the guarantee. Neither build adds general filesystem locking.
 

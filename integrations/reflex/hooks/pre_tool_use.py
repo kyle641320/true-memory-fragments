@@ -554,10 +554,11 @@ def check_hook(hook_input: dict) -> None:
                 )
                 sys.exit(EXIT_ALLOW)
 
-            if hook_input.get("python_observations"):
+            if hook_input.get("python_observations") or hook_input.get("python_read_blobs"):
                 from implicit_dependencies import stale
                 source = new_text if tool_name == "write" else hook_input.get("projected_source")
-                extra = stale(repo_root, rel_path, source, hook_input["python_observations"])
+                extra = stale(repo_root, rel_path, source, hook_input.get("python_observations") or [],
+                              read_blobs=hook_input.get("python_read_blobs"))
                 if extra:
                     call_result["fresh"] = False
                     call_result["stale_calls"].extend(extra)
