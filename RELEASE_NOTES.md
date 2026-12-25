@@ -1,5 +1,9 @@
 # True Memory Fragments release notes
 
+## Python 0.1.0rc12 · 2026-12-25
+
+Protect verified Python reads across restarts, report missing static import candidates and qualify indexed line ranges. [Upgrade and rollback](docs/releases/0.1.0rc12.md).
+
 ## Python 0.1.0rc11 · 2026-12-25
 
 [Staged rollout, Python read coverage and limits](docs/releases/0.1.0rc11.md)

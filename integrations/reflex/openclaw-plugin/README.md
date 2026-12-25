@@ -117,7 +117,7 @@ A matching successful receipt and verified disk contents for the entire operatio
 
 **Imports are checked separately.** A comment-only change, unrelated export or behavior-preserving rewrite in an imported file can still stop a correct proposal. Rereading alone does not select the old draft. In this checkout, the agent can keep it explicitly (see below). This preview is not recommended as a default hard stop for all projects.
 
-**Absent imports (local candidate).** An explicit relative JSON import or a
+**Absent imports (rc12).** An explicit relative JSON import or a
 local script path probed by the TypeScript resolver that this reader previously
 read in full can now produce a missing-path notice. If resolution falls back,
 the notice names the current candidate, not a guessed rename. It does not prove

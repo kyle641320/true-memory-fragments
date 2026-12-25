@@ -60,3 +60,12 @@ test('switch: absence markers require a compatible checker',t=>{
   put('script-absence','broken');
   assert.equal(inspect(root,'to-prepare').status,'stop');
 });
+
+test('switch: stock rc11 cannot guarantee rc12 coverage',t=>{
+  const {root,put}=fixture(t);
+  put('script-observed','a'.repeat(40));
+  assert.equal(inspect(root,'to-rc11').status,'stop');
+  put('script-absence','f'.repeat(64));
+  assert.ok(inspect(root,'to-rc11').issues.includes('rc11_cannot_check_missing_imports'));
+  assert.equal(inspect(root,'to-prepare').status,'no_known_format_conflict');
+});

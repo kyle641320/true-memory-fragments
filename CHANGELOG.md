@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0rc12 · 2026-12-25
+
+Protect verified Python reads across restarts, report missing static import candidates and qualify indexed line ranges. [Upgrade and rollback](docs/releases/0.1.0rc12.md).
+
 ## 0.1.0rc11 · 2026-12-25
 
 - Check complete Python reads even on a first submission and locate surviving calls on deletion-only edits. Prioritize verified sources within the scan budget. Report a partial scan separately from a changed source.

@@ -5,9 +5,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const hex = /^[0-9a-f]{64}$/;
 function inspect(root, direction) {
-  if (!['from-rc10','to-rc10','to-prepare','to-active'].includes(direction) || !root ||
+  if (!['from-rc10','to-rc11','to-rc10','to-prepare','to-active'].includes(direction) || !root ||
       !path.isAbsolute(root) || path.basename(root) !== '.tmf')
-    throw Error('Usage: node switch-check.cjs from-rc10|to-rc10|to-prepare|to-active /physical/path/.tmf');
+    throw Error('Usage: node switch-check.cjs from-rc10|to-rc11|to-rc10|to-prepare|to-active /physical/path/.tmf');
   const counts = {work:0, pythonLegacy:0, pythonSource:0, script:0};
   const issues = new Set();
   function dir(file) {
@@ -22,7 +22,7 @@ function inspect(root, direction) {
   function check(kind, raw) {
     if (kind === 'script-absence') {
       if (!hex.test(raw)) throw Error('absence');
-      if (direction==='to-rc10') issues.add('rc10_cannot_check_missing_imports');
+      if (direction==='to-rc10' || direction==='to-rc11') issues.add(direction.slice(3)+'_cannot_check_missing_imports');
       return;
     }
     if (kind === 'script-observed') {
@@ -76,6 +76,7 @@ function inspect(root, direction) {
   // This never authorizes transferring live operations between processes.
   const staged=direction==='to-prepare'||direction==='to-active';
   if (counts.work && !staged) issues.add('finish_or_isolate_pending_targets');
+  if (direction==='to-rc11' && counts.script) issues.add('rc11_cannot_guarantee_reader_or_missing_import_coverage');
   if (direction==='to-rc10') {
     if (counts.pythonSource) issues.add('rc10_cannot_check_source_v1');
     // Script keys are opaque. A JSON observation cannot be ruled out.
