@@ -344,8 +344,11 @@ def collision_payload(repo_root: str, state_root: Path, rel_path: str, tool_name
     python_spans = {}
     for item in stale_items:
         stale_path = str(item.get("path") or rel_path)
-        current = source_blob(repo, stale_path)
-        if stale_path.endswith(".py"):
+        # A dictionary has no function-index anchor. Use only the current
+        # parser snapshot; without an established span require the whole file.
+        mapping = item.get("mapping_blob")
+        current = mapping or source_blob(repo, stale_path)
+        if stale_path.endswith(".py") and not mapping:
             # A function may have moved. Never accept the old line range as evidence.
             key = (stale_path, current)
             if key not in python_spans:
@@ -377,6 +380,7 @@ def collision_payload(repo_root: str, state_root: Path, rel_path: str, tool_name
             "stored_blob": item.get("stored_blob"),
             "current_source_blob": current,
             **({"implicit": item["implicit"]} if item.get("implicit") else {}),
+            **({"mapping_source": True} if mapping else {}),
             "detail": item.get("detail") or "; ".join(item.get("details") or []),
         })
     paths = sorted(paths, key=lambda x: (x["path"], str(x.get("qualname"))))

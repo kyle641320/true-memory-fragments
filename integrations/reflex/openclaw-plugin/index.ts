@@ -21,7 +21,7 @@ type SourceRollout = "prepare" | "active";
 export interface RepoConfig { repoRoot: string; stateRoot?: string; sourceRollout?: SourceRollout; }
 export interface PluginConfig { enabled?: boolean; mode?: "block"|"approval"; python?: string; tmfRoot?: string; repos?: RepoConfig[]; pendingTtlMs?: number; }
 interface HookContext { agentId?: string; sessionKey?: string; sessionId?: string; runId?: string; toolCallId?: string; }
-interface StalePath { absent?:AbsentImport; stored_blob?:string|null; path: string; implicit?: PythonEdge & {current:string|null}; qualname?: string; current_source_blob: string|null; anchor?: {line_start?: number|null; line_end?: number|null; reliable?: boolean}; }
+interface StalePath { mapping_source?:boolean; absent?:AbsentImport; stored_blob?:string|null; path: string; implicit?: PythonEdge & {current:string|null}; qualname?: string; current_source_blob: string|null; anchor?: {line_start?: number|null; line_end?: number|null; reliable?: boolean}; }
 interface Collision { schema_version: string; collision_id: string; canonical_repo_root: string; canonical_state_root: string; blocked_action_fingerprint: string; blocked_tool: string; blocked_target_path: string; stale_paths: StalePath[]; java_uses?: string[][]; recovery_commands?: string[]; reason?: string; session_identity?: string; run_identity?: string|null; }
 interface KeepChoice {
   notice:string; generation:symbol; draft:string; base:string; accepted:boolean;
@@ -529,7 +529,10 @@ function finishSourceRead(active:Pending,rel:string,text:string,digest:string,re
   // A loader read acknowledges a specific version. It is not a
   // read receipt for the binary data itself.
   const implicit=required.flatMap(item=>item.implicit ? [item.implicit] : []);
-  if (implicit.length && sameRequiredBlobs(active)!=="same") return;
+  // A dictionary is verified against the exact parser snapshot, not a
+  // function claim. Mixed collisions still warm every non-dictionary anchor.
+  const toWarm=required.filter(item=>!item.mapping_source);
+  if ((implicit.length || toWarm.length!==required.length) && sameRequiredBlobs(active)!=="same") return;
   const refresh=()=>{
     if (!implicit.length) return;
     const moved=implicit.filter(e=>!e.current && !e.resource);
@@ -539,7 +542,7 @@ function finishSourceRead(active:Pending,rel:string,text:string,digest:string,re
       for(const item of moved) item.current=fresh[item.use]||null;
     }
   };
-  if (required.every(item=>item.implicit?.resource)) {
+  if (toWarm.every(item=>item.implicit?.resource)) {
     refresh();
     active.observed.add(rel);
     active.sourceChanged=false;
@@ -548,14 +551,21 @@ function finishSourceRead(active:Pending,rel:string,text:string,digest:string,re
   const args=[path.join(integrationRoot,"scripts/local_warm.py"),active.collision.canonical_repo_root,
     rel,"--state-root",active.collision.canonical_state_root,"--expected-blob",digest];
   if (!pages.some(([start,end])=>start===1 && end>=count)) {
-    const declarations=required.map(item=>[item.qualname,item.anchor?.line_start,item.anchor?.line_end]);
+    const declarations=toWarm.map(item=>[item.qualname,item.anchor?.line_start,item.anchor?.line_end]);
     args.push("--declarations",JSON.stringify(declarations));
   }
   const proc=spawnSync(config.python||"python3",args,{
     encoding:"utf8",timeout:15000,env:{...process.env,TMF_WORKTREE:config.tmfRoot||path.resolve(integrationRoot,"../.." )}});
   if (proc.status!==0) return;
   const warmed=JSON.parse(proc.stdout);
-  if (warmed.all_fresh_now && warmed.blob===digest && blobSha(file)===digest) {
+  // After a restart an interrupted first write can retain only its old
+  // file blob. A data-only Python module has no function claims to warm.
+  // Require a whole, version-bound read; never excuse a stale declaration.
+  const recoveredFile=rel.endsWith(".py") && rel!==active.collision.blocked_target_path &&
+    warmed.reason_code==="no_eligible_claims" && warmed.checked_claims===0 &&
+    toWarm.every(item=>item.stored_blob && !item.qualname && !item.implicit && !item.anchor?.reliable) &&
+    pages.some(([start,end])=>start===1 && end>=count) && sameRequiredBlobs(active)==="same";
+  if ((warmed.all_fresh_now || recoveredFile) && warmed.blob===digest && blobSha(file)===digest) {
     refresh();
     active.observed.add(rel);
     active.sourceChanged=false;

@@ -69,3 +69,20 @@ test('switch: stock rc11 cannot guarantee rc12 coverage',t=>{
   assert.ok(inspect(root,'to-rc11').issues.includes('rc11_cannot_check_missing_imports'));
   assert.equal(inspect(root,'to-prepare').status,'no_known_format_conflict');
 });
+
+test('switch: only dictionary-aware builds can recheck a saved dictionary edge', t=>{
+  const {root,put}=fixture(t);
+  const edge={path:'codes.py',qualname:'<dict>.LABELS',use:'a'.repeat(64),digest:'d'.repeat(64),basis:'source-v1'};
+  const raw=JSON.stringify([edge]);
+  const file=put('python-observed',raw);
+  for(const direction of ['to-active','to-prepare'])
+    assert.equal(inspect(root,direction).status,'no_known_format_conflict');
+  for(const direction of ['to-rc12','to-rc11','to-rc10']){
+    const result=inspect(root,direction);
+    assert.equal(result.status,'stop');
+    assert.ok(result.issues.includes(direction.slice(3)+'_cannot_check_imported_dicts'));
+  }
+  assert.equal(fs.readFileSync(file,'utf8'),raw);
+  put('python-observed',JSON.stringify([{...edge,qualname:'Bucket.__len__'}]));
+  assert.equal(inspect(root,'to-rc12').status,'no_known_format_conflict');
+});

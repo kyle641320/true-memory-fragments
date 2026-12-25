@@ -5,9 +5,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const hex = /^[0-9a-f]{64}$/;
 function inspect(root, direction) {
-  if (!['from-rc10','to-rc11','to-rc10','to-prepare','to-active'].includes(direction) || !root ||
+  if (!['from-rc10','to-rc12','to-rc11','to-rc10','to-prepare','to-active'].includes(direction) || !root ||
       !path.isAbsolute(root) || path.basename(root) !== '.tmf')
-    throw Error('Usage: node switch-check.cjs from-rc10|to-rc11|to-rc10|to-prepare|to-active /physical/path/.tmf');
+    throw Error('Usage: node switch-check.cjs from-rc10|to-rc12|to-rc11|to-rc10|to-prepare|to-active /physical/path/.tmf');
   const counts = {work:0, pythonLegacy:0, pythonSource:0, script:0};
   const issues = new Set();
   function dir(file) {
@@ -47,7 +47,11 @@ function inspect(root, direction) {
           typeof e.qualname!=='string' || typeof e.use!=='string' || !hex.test(e.use) ||
           typeof e.digest!=='string' || !hex.test(e.digest)) throw Error('edge');
       uses.add(e.use);
-      if (e.basis === 'source-v1') counts.pythonSource++;
+      if (e.basis === 'source-v1') {
+        counts.pythonSource++;
+        if (e.qualname.startsWith('<dict>.') && direction.startsWith('to-rc'))
+          issues.add(direction.slice(3)+'_cannot_check_imported_dicts');
+      }
       else if (e.basis === undefined) counts.pythonLegacy++;
       else throw Error('unknown');
     }

@@ -8,6 +8,15 @@ not a staged install. Do not update a custom loader by replacing its source
 files in place. Neither installing a wheel nor copying one TypeScript file
 switches the complete plugin.
 
+**Changes after rc12:** stock rc12 (including its prepare-only parent)
+does not resolve directly imported dictionary observations. Use this
+checkout's `node switch-check.cjs to-rc12 /physical/repo/.tmf` before a
+binary downgrade. If such observations exist, stay on this build and
+switch the repository to `prepare` instead. That stops new discovery and
+continues checking existing bindings. In the checks below, `to-prepare`
+and `to-active` assume equally capable builds; they do not certify an older
+binary or an in-flight tool call.
+
 The published rc12 source archive and Git tag are the **opt-in** build.
 The **prepare-only** checkout is the first parent of the tag, with the same
 implementation and a fixed ceiling. To stage both from a Git checkout with

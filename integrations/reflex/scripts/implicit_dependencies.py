@@ -1,7 +1,7 @@
 """Bounded Python use edges. Never import or execute workspace code.
 
 At confirmed write time bind a caller to a verified protocol implementation,
-generator, or loader and its selected file. Persist no source text.
+imported function or dictionary, generator, or loader and its selected file. Persist no source text.
 """
 from __future__ import annotations
 
@@ -21,6 +21,10 @@ _PROTOCOLS = {ast.Eq: '__eq__', ast.NotEq: '__ne__', ast.Lt: '__lt__',
 
 def _hash(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def _blob(data):
+    return hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
 
 
 def _one(seq):
@@ -147,6 +151,24 @@ def _operation(n, global_names, local):
         return n.iter, '__iter__'
 
 
+_SOURCE_USES = ('protocol', 'imported', 'mapping')
+
+
+def _mapping_imports(scope):
+    # These are candidates only. _bindings and _origin still establish an
+    # unshadowed import before the use, and the resolver checks the definition.
+    return {a.asname or a.name for n in scope.body if isinstance(n, ast.ImportFrom)
+            and n.module for a in n.names if a.name.isupper()}
+
+
+def _mapping_read(node):
+    if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
+        return node.value
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == 'get'):
+        return node.func.value
+
+
 def _protocol_uses(tree, rel, rows, counts, imports, direct):
     """Scan changed functions and direct local calls, not every name in the module."""
     if '*' in counts:
@@ -162,6 +184,7 @@ def _protocol_uses(tree, rel, rows, counts, imports, direct):
         todo.append(tree)
     visited, calls = set(), {}
     module_writes = _attribute_writes(tree)
+    module_maps = _mapping_imports(tree) if direct else set()
     for fn in todo:
         if fn in visited:
             continue
@@ -171,6 +194,9 @@ def _protocol_uses(tree, rel, rows, counts, imports, direct):
             continue
         scope = {k: v for k, v in imports.items() if not local[k]}
         scope.update(aliases)
+        mappings = module_maps
+        if direct and fn is not tree:
+            mappings = (module_maps - local.keys()) | _mapping_imports(fn)
         local_writes = _attribute_writes(fn)
         body = fn
         if fn is tree:
@@ -181,6 +207,12 @@ def _protocol_uses(tree, rel, rows, counts, imports, direct):
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                     and not local[node.func.id] and node.func.id in functions):
                 todo.append(functions[node.func.id])
+            if mappings:
+                obj = _mapping_read(node)
+                if isinstance(obj, ast.Name) and obj.id in mappings:
+                    origin = _origin(obj, scope)
+                    if origin:
+                        yield 'mapping', origin
             if direct and isinstance(node, ast.Call):
                 declared = _origin(node.func, scope)
                 if declared:
@@ -326,6 +358,17 @@ def _definition(tree, name, kind=ast.FunctionDef):
     return _one(n for n in tree.body if isinstance(n, kind) and n.name == name)
 
 
+def _mapping_name(node):
+    if (isinstance(node, ast.Assign) and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name) and isinstance(node.value, ast.Dict)):
+        return node.targets[0].id
+
+
+def _mapping_definition(tree, counts, name):
+    if counts[name] == 1 and '*' not in counts:
+        return _one(n for n in tree.body if _mapping_name(n) == name)
+
+
 _CANDIDATE_LIMIT = 64
 _MODULE_LIMIT = 16
 
@@ -393,7 +436,7 @@ def _read_first(items, reads):
     # Stable order for ties; keep generated/resource uses in the first tier.
     def priority(pair):
         use = pair[1]
-        return use[0] in ('protocol', 'imported') and not _witness_path(use, reads)
+        return use[0] in _SOURCE_USES and not _witness_path(use, reads)
     return sorted(items, key=priority)
 
 
@@ -412,7 +455,7 @@ def _discovery_order(src, uses, protocols):
 
     def rank(pair):
         use = pair[1]
-        if use[0] not in ('protocol', 'imported'):
+        if use[0] not in _SOURCE_USES:
             return 0
         rel = _witness_path(use, src.reads)
         if not rel:
@@ -424,12 +467,18 @@ def _discovery_order(src, uses, protocols):
                 entry = src.module(rel)
             except (OSError, SyntaxError, ValueError, RecursionError, RuntimeError):
                 entry = None
-            indexes[rel] = {n.name: n for n in entry[0].body
-                            if isinstance(n, (ast.ClassDef, ast.FunctionDef))} if entry else {}
+            indexes[rel] = {}
+            if entry:
+                for node in entry[0].body:
+                    if isinstance(node, (ast.ClassDef, ast.FunctionDef)):
+                        indexes[rel][node.name] = node
+                    elif name := _mapping_name(node):
+                        indexes[rel][name] = node
         node = indexes[rel].get(use[1].rpartition('.')[2])
         if use[0] == 'protocol' and isinstance(node, ast.ClassDef):
             node = _definition(node, use[2])
-        return 0 if isinstance(node, ast.FunctionDef) and src.covered(rel, node) else 1
+        kind = ast.Assign if use[0] == 'mapping' else ast.FunctionDef
+        return 0 if isinstance(node, kind) and src.covered(rel, node) else 1
 
     return sorted(ordered, key=rank)
 
@@ -478,6 +527,10 @@ class _Sources:
             if not item:
                 return
             tree, (counts, imports, _), _ = item
+            if kind is ast.Assign:
+                # No re-exports, constructors, nested bindings or guessed paths.
+                assignment = _mapping_definition(tree, counts, name)
+                return (rel, tree, assignment) if assignment else None
             if counts[name] != 1 or (kind is ast.ClassDef and '*' in counts):
                 return
             if name not in imports:
@@ -703,6 +756,12 @@ def _bound_target(src, use):
     if use[0] == 'protocol':
         return _protocol_target(src, *use[1:])
     try:
+        if use[0] == 'mapping':
+            entry = src.resolve(use[1], ast.Assign)
+            if entry:
+                rel, _, node = entry
+                return rel, '<dict>.' + _mapping_name(node), node
+            return
         entry = src.resolve(use[1])
         if entry:
             rel, tree, fn = entry
@@ -729,10 +788,10 @@ def observe(root, rel, expected, reads, previous, *, protocols=True, basis=None,
     records = {x['use']: x for x in previous if x['use'] in uses}
     ordered = _discovery_order(src, uses, protocols)
     for sig, use in ordered[_CANDIDATE_LIMIT:]:
-        if sig not in records and (protocols or use[0] not in ('imported', 'protocol')):
+        if sig not in records and (protocols or use[0] not in _SOURCE_USES):
             _unchecked(coverage, 'candidates', use[1])
     for sig, use in ordered[:_CANDIDATE_LIMIT]:
-        if use[0] in ('protocol', 'imported'):
+        if use[0] in _SOURCE_USES:
             if not protocols:
                 continue
             target = _bound_target(src, use)
@@ -776,6 +835,10 @@ def _current(root, item):
         return _hash(data) if data is not None else None
     tree = data and ast.parse(data)
     owner, _, name = item['qualname'].rpartition('.')
+    if tree and owner == '<dict>' and item.get('basis') == 'source-v1':
+        counts, _, _ = _bindings(tree, Path(item['path']))
+        node = _mapping_definition(tree, counts, name)
+        return _span_hash(data, node) if node else None
     if tree and owner:
         tree = _definition(tree, owner, ast.ClassDef)
     fn = tree and _definition(tree, name)
@@ -802,7 +865,7 @@ def stale(root, rel, projected, records, *, read_blobs=None, coverage=None):
             continue
         resource = item.get('resource')
         use = uses[item['use']]
-        if use[0] in ('protocol', 'imported'):
+        if use[0] in _SOURCE_USES:
             # A different receiver is not evidence about the old declaration.
             target = _bound_target(src, use)
             if not target or target[:2] != (item['path'], item['qualname']):
@@ -817,8 +880,14 @@ def stale(root, rel, projected, records, *, read_blobs=None, coverage=None):
             digest = _current(root, item)
             reason = 'selected resource changed' if resource else 'generated method changed'
         if digest != item['digest']:
-            out.append(dict(path=item['path'], qualname=item['qualname'], details=[reason],
-                            implicit={**item, 'current': digest}))
+            hit = dict(path=item['path'], qualname=item['qualname'], details=[reason],
+                       implicit={**item, 'current': digest})
+            if use[0] == 'mapping':
+                # This anchor and the compared digest must name the same bytes.
+                node = target[2]
+                hit.update(mapping_blob=_blob(src.data[item['path']]),
+                           line_start=node.lineno, line_end=node.end_lineno)
+            out.append(hit)
     if read_blobs:
         # A first submission has no confirmed per-caller edge yet. Resolve the
         # draft locally, but never count resolution itself as a verified read.
@@ -826,7 +895,7 @@ def stale(root, rel, projected, records, *, read_blobs=None, coverage=None):
         known = {item['use'] for item in records}
         checked = set()
         for sig, use in _read_first(uses.items(), read_blobs):
-            if sig in known or use[0] not in ('protocol', 'imported'):
+            if sig in known or use[0] not in _SOURCE_USES:
                 continue
             target = _bound_target(src, use)
             if not target:
@@ -837,11 +906,14 @@ def stale(root, rel, projected, records, *, read_blobs=None, coverage=None):
                 continue
             checked.add(path)
             data = src.data[path]
-            current = hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
+            current = _blob(data)
             if before != current:
                 # A whole-file digest cannot identify which lines changed.
-                out.append(dict(path=path, qualname=None, stored_blob=before,
-                                details=['previously read Python file changed']))
+                hit = dict(path=path, qualname=None, stored_blob=before,
+                           details=['previously read Python file changed'])
+                if use[0] == 'mapping':
+                    hit['mapping_blob'] = current
+                out.append(hit)
     return out
 
 

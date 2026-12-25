@@ -323,7 +323,27 @@ This is not a full call graph. Only a confirmed caller write can establish
 a lasting Python declaration edge. Attribute fallback, dynamic overrides, indirect factories,
 ambiguous inheritance, unsupported constructor branches, missing or renamed
 declarations, arbitrary import resolution and edits outside these hooks may be
-missed. Unknown dispatch is not proof of safety. Module constants remain outside this new binding.
+missed. Unknown dispatch is not proof of safety.
+
+### Directly imported dictionary literals (after rc12)
+
+A narrow exception for module constants: in a warmed, active repository,
+`from settings import LABELS as codes` followed by `codes.get(key)` or
+`codes[key]` can bind to a unique top-level `LABELS = {...}` in a local
+module. The imported name must be uppercase and unshadowed. Before the
+first caller write, a complete verified file read supports a file-level
+warning only. After a confirmed caller write a verified page covering the
+entire definition can establish a declaration edge. Its fingerprint includes
+comments and whitespace; it tracks the whole dictionary, not a selected key.
+The re-read range is computed from the current declaration, not old offsets.
+A data-only module needs no fabricated function claim. No code is executed
+to resolve a dictionary, and the stored edge contains no keys or values.
+
+This is not a general constant or object tracker: it does not follow module
+attributes, re-exports, factory calls, later runtime mutations, or arbitrary
+aliases. Deleted, renamed or differently constructed definitions can be
+missed. Stock rc12 cannot enforce these edges. Use the updated
+[staging check](SWITCH.md) before any downgrade.
 
 ### JSON inputs for JS/TS (rc11)
 
