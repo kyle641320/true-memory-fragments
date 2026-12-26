@@ -232,6 +232,10 @@ def extract_functions(path: str, source: str) -> list[FunctionNode]:
         tree = ast.parse(source)
     except SyntaxError:
         return []
+    return _functions_from_tree(path, source, tree)
+
+
+def _functions_from_tree(path: str, source: str, tree: ast.Module) -> list[FunctionNode]:
     visitor = _FunctionVisitor(path, source)
     visitor.visit(tree)
     return visitor.nodes
@@ -340,6 +344,10 @@ def extract_apis(path: str, source: str) -> list[ApiNode]:
         tree = ast.parse(source)
     except SyntaxError:
         return []
+    return _apis_from_tree(path, source, tree)
+
+
+def _apis_from_tree(path: str, source: str, tree: ast.Module) -> list[ApiNode]:
     visitor = _ApiVisitor(path, source)
     visitor.visit(tree)
     return visitor.nodes
@@ -389,6 +397,10 @@ def extract_classes(path: str, source: str) -> list[ClassNode]:
         tree = ast.parse(source)
     except SyntaxError:
         return []
+    return _classes_from_tree(path, source, tree)
+
+
+def _classes_from_tree(path: str, source: str, tree: ast.Module) -> list[ClassNode]:
     visitor = _ClassVisitor(path, source)
     visitor.visit(tree)
     return visitor.nodes
@@ -456,6 +468,10 @@ def extract_declarations(path: str, source: str) -> list[DeclarationNode]:
         tree = ast.parse(source)
     except SyntaxError:
         return []
+    return _declarations_from_tree(path, source, tree)
+
+
+def _declarations_from_tree(path: str, source: str, tree: ast.Module) -> list[DeclarationNode]:
     nodes: list[DeclarationNode] = []
     for stmt in tree.body:
         if not isinstance(stmt, (ast.Assign, ast.AnnAssign)):

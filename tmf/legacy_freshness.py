@@ -1,10 +1,21 @@
 from __future__ import annotations
 
-from collections import defaultdict
+import ast
+import hashlib
+from collections import OrderedDict, defaultdict
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Iterator
 from dataclasses import dataclass
 
-from .extract import extract_apis, extract_classes, extract_configs, extract_declarations, extract_functions
-from .legacy_top_level import extract_module_top_levels
+from .extract import (
+    _apis_from_tree,
+    _classes_from_tree,
+    _declarations_from_tree,
+    _functions_from_tree,
+    extract_configs,
+)
+from .legacy_top_level import _module_top_levels_from_tree
 from .git import GitRepo
 from .schema import Claim
 
@@ -15,24 +26,60 @@ class Freshness:
     stale_bindings: list[str]
 
 
+# Ranking, explanation and graph traversal can use different GitRepo objects.
+# Only share derived hashes during the synchronous locator request.
+_MAX_MAPS = 64
+_request_maps: ContextVar[OrderedDict | None] = ContextVar("locator_scope_maps", default=None)
+
+
+@contextmanager
+def request_scope_maps() -> Iterator[None]:
+    token = _request_maps.set(OrderedDict())
+    try:
+        yield
+    finally:
+        _request_maps.reset(token)
+
+
 def _extract_scope_map(repo: GitRepo, path: str) -> dict:
     """Parse the file once and return a lookup dict keyed by (scope, qualname/key)."""
     try:
         source = repo.read_file(path)
     except FileNotFoundError:
         return {}
+    maps = _request_maps.get()
+    if maps is None:
+        return _build_scope_map(path, source)
+
+    # Hash the same text we parse, not a potentially earlier git observation.
+    key = (repo.root, path, hashlib.sha256(source.encode("utf-8")).digest())
+    if key in maps:
+        maps.move_to_end(key)
+        return maps[key]
+    result = _build_scope_map(path, source)
+    maps[key] = result
+    if len(maps) > _MAX_MAPS:
+        maps.popitem(last=False)
+    return result
+
+
+def _build_scope_map(path: str, source: str) -> dict:
+    if not path.endswith(".py"):
+        return {("config", cfg.key): cfg.config_hash for cfg in extract_configs(path, source)}
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return {}
     result: dict = {}
-    for fn in extract_functions(path, source):
+    for fn in _functions_from_tree(path, source, tree):
         result[("function", fn.qualname)] = fn.fn_hash
-    for cls in extract_classes(path, source):
+    for cls in _classes_from_tree(path, source, tree):
         result[("class", cls.qualname)] = cls.class_hash
-    for decl in extract_declarations(path, source):
+    for decl in _declarations_from_tree(path, source, tree):
         result[("declaration", decl.qualname)] = decl.declaration_hash
-    for cfg in extract_configs(path, source):
-        result[("config", cfg.key)] = cfg.config_hash
-    for api in extract_apis(path, source):
+    for api in _apis_from_tree(path, source, tree):
         result[("api", api.method, api.route_path, api.handler_qualname)] = api.api_hash
-    for node in extract_module_top_levels(path, source):
+    for node in _module_top_levels_from_tree(path, source, tree):
         result[("module_top_level", node.region_id)] = node.top_level_hash
     return result
 

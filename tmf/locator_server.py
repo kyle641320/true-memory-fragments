@@ -13,6 +13,7 @@ from .assist import ASSIST_SYSTEM_POLICY, AssistProvider, AssistProviderError, d
 from .explain import explain_claim, full_view, thin_view
 from .freshness import check_freshness
 from .git import GitRepo
+from .legacy_freshness import request_scope_maps
 from .retrieve import compact_context, source_fields, retrieve_text, reverse_callers, reverse_readers, reverse_writers
 from .readonly_store import ReadOnlyStore
 from .stale_slice import plan_stale_slice
@@ -484,7 +485,8 @@ class McpService:
         mapping = {"tmf_stale_slice": self.tmf_stale_slice, "tmf_retrieve": self.tmf_retrieve, "tmf_explain": self.tmf_explain, "tmf_callers": self.tmf_callers, "tmf_readers": self.tmf_readers, "tmf_writers": self.tmf_writers, "tmf_subtypes": self.tmf_subtypes, "tmf_context": self.tmf_context, "tmf_assist": self.tmf_assist, "tmf_status": self.tmf_status}
         if name not in mapping:
             raise ValueError(f"unknown tool: {name}")
-        return _json_text(mapping[name](**(arguments or {})))
+        with request_scope_maps():
+            return _json_text(mapping[name](**(arguments or {})))
 
 
 def tools_list() -> list[dict[str, Any]]:

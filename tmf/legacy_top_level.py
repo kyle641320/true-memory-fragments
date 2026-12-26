@@ -31,6 +31,10 @@ def extract_module_top_levels(path: str, source: str, ) -> list[ModuleTopLevelNo
         tree = ast.parse(source)
     except SyntaxError:
         return []
+    return _module_top_levels_from_tree(path, source, tree)
+
+
+def _module_top_levels_from_tree(path: str, source: str, tree: ast.Module) -> list[ModuleTopLevelNode]:
     regions: list[list[tuple[int, int, ast.stmt]]] = []
     current: list[tuple[int, int, ast.stmt]] = []
     previous_end: int | None = None
