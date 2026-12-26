@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0rc14 · 2026-12-27
+
+Avoid repeated parsing in the read-only MCP locator when multiple claims reference the same changed Python source. [Scope and upgrade](docs/releases/0.1.0rc14.md).
+
 ## 0.1.0rc13 · 2026-12-26
 
 Verify automatic OpenClaw read pages and track supported lookups on directly imported Python dictionary literals. [Upgrade and rollback](docs/releases/0.1.0rc13.md).
