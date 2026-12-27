@@ -1,5 +1,9 @@
 # True Memory Fragments release notes
 
+## Python 0.1.0rc16 · 2026-12-28
+
+Prioritize the first two ranked locations in compact MCP context. Add opt-in Python script entries and read pagination for short OpenClaw receipts. [Scope and upgrade](docs/releases/0.1.0rc16.md).
+
 ## Python 0.1.0rc15 · 2026-12-27
 
 Reuse Python function lookups during indexing and optionally fail warm when required file coverage is missing. [Scope and upgrade](docs/releases/0.1.0rc15.md).
