@@ -9,7 +9,9 @@ import ast
 import hashlib
 import json
 import os
+import stat
 import sys
+from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 
 from python_receivers import _bindings, _names, changed_rows
@@ -17,6 +19,7 @@ from python_receivers import _bindings, _names, changed_rows
 
 _PROTOCOLS = {ast.Eq: '__eq__', ast.NotEq: '__ne__', ast.Lt: '__lt__',
               ast.LtE: '__le__', ast.Gt: '__gt__', ast.GtE: '__ge__'}
+_BLOCKED_PARTS = {'..', '.tmf', '.git', '.venv', 'node_modules'}
 
 
 def _hash(data):
@@ -35,7 +38,7 @@ def _one(seq):
 
 def _read(root, rel, limit=2**20):
     p = Path(rel)
-    if p.is_absolute() or set(p.parts) & {'..', '.tmf', '.git', '.venv', 'node_modules'}:
+    if p.is_absolute() or set(p.parts) & _BLOCKED_PARTS:
         return None
     file = root / p
     if file.resolve() != file or not file.is_file() or file.stat().st_size > limit:
@@ -87,7 +90,7 @@ def _switches(proto):
     return {group, 'cmp', proto.strip('_')}
 
 
-def _uses(tree, rel, rows=None, *, direct=False):
+def _uses(tree, rel, rows=None, *, direct=False, script=False):
     counts, imports, assignments = _bindings(tree, Path(rel))
     classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)
                and counts[n.name] == 1 and len(n.decorator_list) == 1}
@@ -126,7 +129,7 @@ def _uses(tree, rel, rows=None, *, direct=False):
             origin = _origin(dec, imports)
             if origin:
                 yield ('method', origin, proto, name, enabled)
-    yield from _protocol_uses(tree, rel, rows, counts, imports, direct)
+    yield from _protocol_uses(tree, rel, rows, counts, imports, direct, script)
 
 
 # Syntax patterns, not runtime dispatch: no descriptor evaluation, imports or
@@ -169,7 +172,62 @@ def _mapping_read(node):
         return node.func.value
 
 
-def _protocol_uses(tree, rel, rows, counts, imports, direct):
+def _simple_imports(scope):
+    # _bindings still decides whether the name is unique and unshadowed.
+    return {a.asname or a.name: (n.end_lineno, n.end_col_offset) for n in scope.body
+            if (isinstance(n, ast.Import) or isinstance(n, ast.ImportFrom)
+                and not n.level and n.module and n.module.isidentifier())
+            for a in n.names if a.name.isidentifier()}
+
+
+def _script_writes(scope, aliases, helpers, helper_writes, local=None):
+    """First visible replacement of each module attribute, including direct local helpers."""
+    sites = {}
+
+    def note(key, node):
+        pos = node.lineno, node.col_offset
+        sites[key] = min(sites.get(key, pos), pos)
+
+    for node, name, attr in _write_sites(scope):
+        if name in aliases:
+            note((aliases[name][0], attr), node)
+    if helpers:
+        for node in _names(scope):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id in helpers and not (local and local[node.func.id])):
+                for key in helper_writes(helpers[node.func.id]):
+                    note(key, node)
+    return sites
+
+
+def _script_call(expr, scope, simple, module_writes, local_writes, local_import):
+    receiver, _, attr = _ref(expr).partition('.')
+    if receiver not in scope:
+        return
+    end = simple.get(receiver)
+    # An import and a call may be separated by a semicolon on the same line.
+    if not end or end >= (expr.lineno, expr.col_offset):
+        return
+    origin = (scope[receiver][0] + '.' + attr).rstrip('.')
+    if origin.count('.') != 1:
+        return
+    module, _, name = origin.partition('.')
+    for key in ((module, name), (module, None)):
+        if attr:
+            # Attribute access looks up the function at call time. A module's
+            # unrelated __new__ is not a replacement of that function.
+            if key in local_writes or key in module_writes:
+                return
+        elif local_import:
+            if key in module_writes or (key in local_writes and local_writes[key] < end):
+                return
+        elif key in module_writes and module_writes[key] < end:
+            return
+    # A from-import binds the object then, not when it is later called.
+    return 'imported', origin, True
+
+
+def _protocol_uses(tree, rel, rows, counts, imports, direct, script):
     """Scan changed functions and direct local calls, not every name in the module."""
     if '*' in counts:
         return
@@ -185,6 +243,19 @@ def _protocol_uses(tree, rel, rows, counts, imports, direct):
     visited, calls = set(), {}
     module_writes = _attribute_writes(tree)
     module_maps = _mapping_imports(tree) if direct else set()
+    module_simple = _simple_imports(tree) if script else {}
+    helper_cache = {}
+
+    def helper_writes(fn):
+        if fn not in helper_cache:
+            bound, aliases, _ = _bindings(fn, Path(rel))
+            names = {k: v for k, v in imports.items() if not bound[k]}
+            names.update(aliases)
+            helper_cache[fn] = {(names[name][0], attr)
+                                for name, attr in _attribute_writes(fn) if name in names}
+        return helper_cache[fn]
+
+    module_import_writes = _script_writes(tree, imports, functions, helper_writes) if script else {}
     for fn in todo:
         if fn in visited:
             continue
@@ -198,6 +269,10 @@ def _protocol_uses(tree, rel, rows, counts, imports, direct):
         if direct and fn is not tree:
             mappings = (module_maps - local.keys()) | _mapping_imports(fn)
         local_writes = _attribute_writes(fn)
+        local_simple = _simple_imports(fn) if script and fn is not tree else module_simple
+        local_import_writes = {}
+        if script and fn is not tree:
+            local_import_writes = _script_writes(fn, scope, functions, helper_writes, local)
         body = fn
         if fn is tree:
             statements = [n for n in tree.body if isinstance(n, (ast.Assign, ast.AnnAssign, ast.Expr))
@@ -215,7 +290,15 @@ def _protocol_uses(tree, rel, rows, counts, imports, direct):
                         yield 'mapping', origin
             if direct and isinstance(node, ast.Call):
                 declared = _origin(node.func, scope)
-                if declared:
+                receiver = _ref(node.func).partition('.')[0] if script else None
+                local_import = fn is not tree and receiver in aliases
+                simple = local_simple if local_import else module_simple
+                if script and receiver in simple and (not declared or declared.count('.') == 1):
+                    imported = _script_call(node.func, scope, simple, module_import_writes,
+                                            local_import_writes, local_import)
+                    if imported:
+                        yield imported
+                elif declared:
                     yield 'imported', declared
             operation = _operation(node, counts, local)
             if not operation:
@@ -246,15 +329,17 @@ def _protocol_uses(tree, rel, rows, counts, imports, direct):
         yield 'protocol', origin, name, shapes
 
 
-def _attribute_writes(scope):
-    writes = set()
+def _write_sites(scope):
     for node in _names(scope):
         if isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
-            writes.add((_ref(node.value), node.attr))
+            yield node, _ref(node.value), node.attr
         if (isinstance(node, ast.Call) and _ref(node.func) in ('setattr', 'delattr')
                 and len(node.args) >= 2):
-            writes.add((_ref(node.args[0]), _text(node.args[1])))
-    return writes
+            yield node, _ref(node.args[0]), _text(node.args[1])
+
+
+def _attribute_writes(scope):
+    return {(name, attr) for _, name, attr in _write_sites(scope)}
 
 
 def _replaced(writes, name, method):
@@ -373,6 +458,21 @@ _CANDIDATE_LIMIT = 64
 _MODULE_LIMIT = 16
 
 
+def _script_directory(root, rel, entry):
+    # Do not normalize an input into a different path or follow a symlink to enable it.
+    if not (isinstance(entry, str) and entry == rel and '/' in entry
+            and entry.endswith('.py') and entry.isprintable() and '\\' not in entry
+            and not set(entry.split('/')) & (_BLOCKED_PARTS | {'', '.'})):
+        return None
+    path = Path(root) / entry
+    try:
+        if path.resolve() == path and path.parent.is_dir() and (not path.exists() or path.is_file()):
+            return path.parent.relative_to(root).as_posix()
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return None
+
+
 def _unchecked(report, reason, name):
     """Bound diagnostics independently of the scan. Never report a collision here."""
     if report is None:
@@ -423,20 +523,20 @@ def reader_blobs(state_root, reader, omit):
     return None
 
 
-def _witness_path(use, reads):
+def _witness_path(use, reads, src):
     # A lexical hint for scheduling only. Resolve imports, aliases, coverage
     # and digests using the usual checks even if a path looks familiar.
     module = use[1].rpartition('.')[0].replace('.', '/')
-    for path in (module + '.py', module + '/__init__.py'):
-        if path in reads:
+    for path in (module + '.py', module + '/__init__.py', src.sibling_hint(use)):
+        if path and path in reads:
             return path
 
 
-def _read_first(items, reads):
+def _read_first(items, reads, src):
     # Stable order for ties; keep generated/resource uses in the first tier.
     def priority(pair):
         use = pair[1]
-        return use[0] in _SOURCE_USES and not _witness_path(use, reads)
+        return use[0] in _SOURCE_USES and not _witness_path(use, reads, src)
     return sorted(items, key=priority)
 
 
@@ -444,7 +544,7 @@ def _discovery_order(src, uses, protocols):
     items = list(uses.items())
     if not protocols or not src.reads:
         return items
-    ordered = _read_first(items, src.reads)
+    ordered = _read_first(items, src.reads, src)
     if len(ordered) <= _CANDIDATE_LIMIT:
         return ordered
 
@@ -457,14 +557,15 @@ def _discovery_order(src, uses, protocols):
         use = pair[1]
         if use[0] not in _SOURCE_USES:
             return 0
-        rel = _witness_path(use, src.reads)
+        rel = _witness_path(use, src.reads, src)
         if not rel:
             return 2
         if rel not in indexes:
             if rel not in src.attempted and len(src.attempted) >= _MODULE_LIMIT:
                 return 1
             try:
-                entry = src.module(rel)
+                sibling = src.sibling_hint(use)
+                entry = src.module(rel) if rel != sibling or src.script_module(sibling) else None
             except (OSError, SyntaxError, ValueError, RecursionError, RuntimeError):
                 entry = None
             indexes[rel] = {}
@@ -485,11 +586,49 @@ def _discovery_order(src, uses, protocols):
 
 class _Sources:
     """Resolve explicit local re-exports. Only covered definitions can be anchors."""
-    def __init__(self, root, reads, coverage=None):
+    def __init__(self, root, reads, coverage=None, script_dir=None):
         self.coverage = coverage
         self.skipped, self.attempted = set(), set()
         self.root, self.reads, self.cache = root, reads, {}
         self.writes, self.data = {}, {}
+        self.script_dir, self.script_paths = script_dir, {}
+
+    def sibling_hint(self, use):
+        if self.script_dir and use[0] == 'imported' and len(use) == 3 and use[2]:
+            module, _, _ = use[1].partition('.')
+            return f'{self.script_dir}/{module}.py'
+
+    def script_module(self, rel):
+        # True = unique regular sibling; False = uncertain; None = absent.
+        if rel not in self.script_paths:
+            self.script_paths[rel] = choice = self._script_module(rel)
+            if choice is False:
+                _unchecked(self.coverage, 'script_imports', rel)
+        return self.script_paths[rel]
+
+    def _script_module(self, rel):
+        def mode(path):
+            try:
+                return (Path(self.root) / path).lstat().st_mode
+            except FileNotFoundError:
+                return 0
+
+        # Probe fixed names, not sys.path or the repository contents.
+        base = rel[:-3]
+        module = base.rsplit('/', 1)[1]
+        other = ('', '.pyc', *EXTENSION_SUFFIXES)
+        try:
+            if any(mode(base + suffix) for suffix in other):
+                return False
+            found = mode(rel)
+            if not found:
+                return None
+            if (not stat.S_ISREG(found) or module in sys.stdlib_module_names
+                    or any(mode(module + suffix) for suffix in ('.py', *other))):
+                return False
+            return True
+        except OSError:
+            return False
 
     def module(self, rel):
         if rel not in self.cache:
@@ -738,7 +877,19 @@ def _resources(src, entry, key):
 def _signature(use):
     if use[0] == 'protocol':
         use = use[:3]  # never persist argument details, only origin and protocol
+    elif use[0] == 'imported':
+        use = use[:2]  # script lookup eligibility is not part of the edge identity
     return _hash(json.dumps(use, ensure_ascii=True).encode())
+
+
+def _use_map(tree, rel, rows=None, *, direct, script):
+    uses = {}
+    for use in _uses(tree, rel, rows, direct=direct, script=script):
+        sig = _signature(use)
+        # Retain a proven simple import over another spelling of the same origin.
+        if sig not in uses or use[0] != 'imported' or len(use) == 3 and use[2]:
+            uses[sig] = use
+    return uses
 
 
 def _function_hash(fn):
@@ -762,7 +913,20 @@ def _bound_target(src, use):
                 rel, _, node = entry
                 return rel, '<dict>.' + _mapping_name(node), node
             return
-        entry = src.resolve(use[1])
+        sibling = src.sibling_hint(use)
+        choice = src.script_module(sibling) if sibling else None
+        if choice is False:
+            return None
+        if choice:
+            item = src.module(sibling)
+            if not item:
+                return None
+            tree, (counts, _, _), _ = item
+            name = use[1].rpartition('.')[2]
+            fn = _definition(tree, name) if counts[name] == 1 else None
+            entry = (sibling, tree, fn) if fn else None
+        else:
+            entry = src.resolve(use[1])
         if entry:
             rel, tree, fn = entry
             if not fn.decorator_list and '*' not in src.cache[rel][1][0]:
@@ -771,7 +935,8 @@ def _bound_target(src, use):
         return None
 
 
-def observe(root, rel, expected, reads, previous, *, protocols=True, basis=None, coverage=None):
+def observe(root, rel, expected, reads, previous, *, protocols=True, basis=None, coverage=None,
+            script_entry=None):
     """The OpenClaw adapter requests source-v1. Untagged structural
     observations retain their historical digest format, never reinterpreted.
     """
@@ -782,8 +947,8 @@ def observe(root, rel, expected, reads, previous, *, protocols=True, basis=None,
     data = _read(root, rel)
     if not data or _hash(data) != expected:
         return previous
-    src = _Sources(root, reads, coverage)
-    uses = dict((_signature(u), u) for u in _uses(ast.parse(data), rel, direct=source))
+    src = _Sources(root, reads, coverage, _script_directory(root, rel, script_entry))
+    uses = _use_map(ast.parse(data), rel, direct=source, script=bool(src.script_dir))
     # Do not renew existing memories merely because the caller was rewritten.
     records = {x['use']: x for x in previous if x['use'] in uses}
     ordered = _discovery_order(src, uses, protocols)
@@ -847,7 +1012,7 @@ def _current(root, item):
     return _function_hash(fn) if fn else None
 
 
-def stale(root, rel, projected, records, *, read_blobs=None, coverage=None):
+def stale(root, rel, projected, records, *, read_blobs=None, coverage=None, script_entry=None):
     if not (records or read_blobs) or not isinstance(projected, str):
         return []
     root = Path(root).resolve()
@@ -857,9 +1022,10 @@ def stale(root, rel, projected, records, *, read_blobs=None, coverage=None):
         return []
     rows = changed_rows(root, rel, projected)
     direct = bool(read_blobs) or any(x.get('basis') == 'source-v1' for x in records)
-    uses = {_signature(u): u for u in _uses(tree, rel, rows, direct=direct)}
-    src = _Sources(root, {}, coverage)
+    src = _Sources(root, {}, coverage, _script_directory(root, rel, script_entry))
+    uses = _use_map(tree, rel, rows, direct=direct, script=bool(src.script_dir))
     out = []
+    known = set()
     for item in records:
         if item['use'] not in uses:
             continue
@@ -870,6 +1036,9 @@ def stale(root, rel, projected, records, *, read_blobs=None, coverage=None):
             target = _bound_target(src, use)
             if not target or target[:2] != (item['path'], item['qualname']):
                 continue
+            # A signature for a former target must not suppress a read of
+            # the current target. Only this exact path + definition qualifies.
+            known.add(item['use'])
             if item.get('basis') == 'source-v1':
                 digest = _span_hash(src.data[item['path']], target[2])
                 reason = 'observed source text changed'
@@ -892,9 +1061,8 @@ def stale(root, rel, projected, records, *, read_blobs=None, coverage=None):
         # A first submission has no confirmed per-caller edge yet. Resolve the
         # draft locally, but never count resolution itself as a verified read.
         # Existing observations take priority over a more recent file read.
-        known = {item['use'] for item in records}
         checked = set()
-        for sig, use in _read_first(uses.items(), read_blobs):
+        for sig, use in _read_first(uses.items(), read_blobs, src):
             if sig in known or use[0] not in _SOURCE_USES:
                 continue
             target = _bound_target(src, use)
@@ -967,7 +1135,7 @@ if __name__ == '__main__':
         coverage = {}
         result = observe(Path(req['root']).resolve(), req['rel'], req['expected'],
                          req['reads'], req['previous'], protocols=req.get('protocols', True),
-                         basis=req.get('basis'), coverage=coverage)
+                         basis=req.get('basis'), coverage=coverage, script_entry=req.get('python_script_entry'))
     except (OSError, SyntaxError, ValueError, RecursionError):
         result = req['previous']
     print(json.dumps({'edges': result, 'unchecked': coverage} if req.get('report_limits') else result))

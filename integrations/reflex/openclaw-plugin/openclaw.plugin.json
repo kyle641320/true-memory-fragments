@@ -12,7 +12,10 @@
       "mode": {"type": "string", "enum": ["block", "approval"], "default": "block"},
       "python": {"type": "string", "default": "python3"},
       "tmfRoot": {"type": "string", "description": "Optional TMF checkout/package root"},
-      "repos": {"type": "array", "items": {"type": "object", "required": ["repoRoot"], "properties": {"sourceRollout": {"type":"string","enum":["prepare","active"],"default":"prepare","description":"New JSON and Python source observations only. The prepare-only build always caps this at prepare. Existing observations are checked in both modes."}, "repoRoot": {"type": "string"}, "stateRoot": {"type": "string", "description": "Defaults to repoRoot/.tmf; resolved basename must be .tmf (external/.tmf supported). Other directories are configuration errors."}}, "additionalProperties": false}}
+      "repos": {"type": "array", "items": {"type": "object", "required": ["repoRoot"], "properties": {
+        "pythonScriptEntries": {"type":"array","maxItems":128,"uniqueItems":true,"items":{"type":"string","maxLength":512,"pattern":"^[^\\\\:\\u0000-\\u001f]+\\.py$"},"description":"Exact repository-relative POSIX paths run directly by Python. For these entry files only, allow unambiguous bare imports from their own directory. Not a PYTHONPATH or glob."},
+        "readReceiptChars": {"type":"integer","minimum":256,"maximum":8000,"description":"Opt in to shorter native source reads to fit an after-hook text limit, in UTF-16 code units (8000 on OpenClaw 2026.12.17). Follow the reader's continuation. Omit to leave read parameters unchanged."},
+        "sourceRollout": {"type":"string","enum":["prepare","active"],"default":"prepare","description":"New JSON and Python source observations only. The prepare-only build always caps this at prepare. Existing observations are checked in both modes."}, "repoRoot": {"type": "string"}, "stateRoot": {"type": "string", "description": "Defaults to repoRoot/.tmf; resolved basename must be .tmf (external/.tmf supported). Other directories are configuration errors."}}, "additionalProperties": false}}
     },
     "additionalProperties": false
   },

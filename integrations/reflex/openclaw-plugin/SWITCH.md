@@ -8,6 +8,17 @@ not a staged install. Do not update a custom loader by replacing its source
 files in place. Neither installing a wheel nor copying one TypeScript file
 switches the complete plugin.
 
+**Development builds with direct Python entry support:** keep
+`pythonScriptEntries` and `readReceiptChars` unchanged when switching
+`sourceRollout` to `prepare` on this build. It still checks previously
+established script edges. Removing the entry or falling back to stock rc15
+or older can lose same-directory resolution even though the `source-v1`
+record format did not change. Old manifests may reject both settings.
+A format-only check cannot certify equivalent coverage. Quiesce writers,
+finish pending retries and run the [script and pagination rehearsal](README.md#direct-python-scripts-and-short-read-receipts-development-build)
+before relying on a different installation. The published pair below is the
+rc15 pair, not a rollback build for these development options.
+
 **Since rc13:** stock rc12 (including its prepare-only parent)
 does not resolve directly imported dictionary observations. Use this
 checkout's `node switch-check.cjs to-rc12 /physical/repo/.tmf` before a

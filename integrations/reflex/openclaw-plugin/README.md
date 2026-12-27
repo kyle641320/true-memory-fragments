@@ -107,6 +107,68 @@ The default state directory is `<repoRoot>/.tmf`. To store state elsewhere, spec
 
 **Linked workspace roots (rc10).** When the configured checkout is the host's workspace or below it, the plugin resolves the workspace directory before routing files. The tools can report the workspace path even when the request used the physical path. This maps the workspace prefix only, not arbitrary symlinks below it. Keep the root stable while the plugin is loaded. If the link changes, check which checkout you intend to use and reload the plugin before resuming. Verify the new checkout rather than carrying an old decision across the change.
 
+## Direct Python scripts and short read receipts (development build)
+
+Two independent **opt-in** repository settings; neither is enabled by
+`sourceRollout` alone. Example for a warmed project that actually runs
+`python ops/invoice.py`:
+
+```json
+{
+  "repoRoot": "/absolute/path/to/project",
+  "sourceRollout": "active",
+  "pythonScriptEntries": ["ops/invoice.py"],
+  "readReceiptChars": 8000
+}
+```
+
+- **Script entry.** List exact repository-relative POSIX file paths, not
+  directories, patterns or a search path (up to 128 entries, 512 characters
+  each). Use files in a subdirectory; root-level modules already use the
+  ordinary resolver. In a declared entry, `import tax as t; t.rate(n)` or
+  `from tax import rate; rate(n)` may refer to `ops/tax.py`. This is for
+  simple direct function calls, not `python -m`, dynamic imports, arbitrary
+  path changes, sibling packages, dictionary or receiver inference. No
+  project code is imported. A matching name alone is not evidence: the
+  usual verified read, content, changed-use and budget checks still apply.
+  Competing root/sibling modules, links and standard-library name conflicts
+  are not resolved as siblings. An ambiguity may generate a partial-coverage
+  advisory, **not** a change verdict. Warnings queued for prompt delivery
+  need an allowed prompt hook.
+- **Receipt budget.** For hosts that shorten text before delivering it to
+  the after hook, choose 256–8,000 UTF-16 code units (8,000 tested with
+  OpenClaw 2026.12.17). The plugin may shorten a native source read's
+  line limit **before dispatch**, including room for the continuation.
+  It never requests extra lines or reads subsequent pages on your behalf.
+  Follow the tool's actual next offset until done. This is a target, not
+  a hard size cap: an oversized single line cannot be split safely. A clipped
+  response is not a verified page, even if its metadata contains the missing
+  text. The host must pass the effective arguments and the same invocation
+  identity back to the plugin. Pages must match one file version and one
+  session instance. The existing Python size limit (1 MiB) still applies.
+
+Where the host supplies a session instance ID, a chat key and a notice alone
+cannot confirm a keep. If the tool factory exposes only the chat key, the
+same invocation's before-hook must identify the owner. A conflicting instance
+in either context, or a missing proof of identity, cannot stand in for a
+reread or a choice. On legacy hosts with no instance IDs, use distinct keys.
+
+A host can load a captured copy of the plugin directory without the Python
+helpers. Keep the original checkout available. The plugin uses its adjacent
+installation first, then the host's original entry/directory or an explicit
+absolute `tmfRoot` checkout with matching plugin source. Do not set
+`tmfRoot` to the project being edited. An unavailable checker is an
+`engine_error` on a warmed Python write, not a successful freshness check.
+An explicit `not_warmed` decision is still **not** protection.
+
+For an end-to-end check, use a disposable copy and the actual gateway.
+Read a multi-page sibling, edit the caller, then change a comment **inside**
+the imported function. Editing its call again must stop before disk. Check
+that incomplete rereads cannot confirm a keep, one verified retry commits,
+and the next dependency change re-arms the check. Repeat with the interpreter
+unavailable: the target must not change. Test a clean unchanged write too.
+The ordinary plugin does not intercept a separate shell or provide a file lock.
+
 ## What the plugin can see
 
 The plugin examines tool arguments, returned text and local files. A TypeScript or JavaScript read must cover the whole file, possibly in verified pages at the same version, to record its fingerprint. Each reader has its own baseline.

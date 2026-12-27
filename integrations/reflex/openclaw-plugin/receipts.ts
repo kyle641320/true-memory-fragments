@@ -37,14 +37,53 @@ export function readWindow(params:Record<string,unknown>):string|undefined {
   return JSON.stringify([start,params.limit==null ? null : limit]);
 }
 
+function lineFooter(end:number,total:number):string {
+  const remaining=total-end;
+  return "\n\n["+remaining+" more line"+(remaining===1?"":"s")+" in file. Use offset="+(end+1)+" to continue.]";
+}
+
+// Limit a native Read *before* dispatch. Hypothetical output is not proof:
+// verifiedPage still validates the actual response and its continuation.
+// Measure UTF-16 units (the hook boundary), including the host footer. The
+// 8,000-unit ceiling also fits the native 32 KiB byte budget for UTF-8.
+export function fitReadLimit(source:string,params:Record<string,unknown>,budget:number):number|undefined {
+  if (!readWindow(params) || source.includes("\0")) return;
+  // With no explicit limit, the entire text fits both adaptive caps here:
+  // at most 8,000 lines and fewer than 32 KiB. A selected page may add a footer.
+  if (params.limit==null && source.length<=budget) return;
+  const start=paginationInt(params.offset,1)!;
+  const requested=paginationInt(params.limit,null);
+  const text=source.replaceAll("\r\n","\n");
+  // Count without allocating an array for every line of a large source file.
+  let total=0, begin=0;
+  for(let i=text.indexOf("\n");i!==-1;i=text.indexOf("\n",i+1)){
+    if(++total===start-1) begin=i+1;
+  }
+  if (!text.endsWith("\n")) total++;
+  if (start>total) return;
+  const count=Math.min(total-start+1,requested??total);
+  let fit=0, pos=begin;
+  for (let n=1;n<=count && n<=MAX_LINES;n++) {
+    const end=start+n-1;
+    const stop=end===total?text.length:text.indexOf("\n",pos);
+    if (stop-begin>budget) break;
+    // A short final line may fit once the continuation footer disappears.
+    if (end===total || stop-begin+lineFooter(end,total).length<=budget) fit=n;
+    pos=stop+1;
+  }
+  // Never expand a smaller request, issue limit=0, or slice inside a line.
+  // A line too long for the hook stays readable, but not a verified page.
+  return fit>0 && fit<count ? fit : undefined;
+}
+
 // A user-requested line page has a "truncated" marker too. Credit only an
 // explicit, fully delivered limit here. Automatic caps have a separate contract.
 function exactLinePage(details:any, text:string, body:string, start:number, end:number, total:number):boolean {
   if (!only(details,["kind","content","continuation","truncation"]) ||
       details.kind!=="truncated" || details.content!==body) return false;
   const next=details.continuation, meta=details.truncation;
-  const count=end-start+1, bytes=Buffer.byteLength(body), remaining=total-end;
-  const notice="\n\n["+remaining+" more line"+(remaining===1?"":"s")+" in file. Use offset="+(end+1)+" to continue.]";
+  const count=end-start+1, bytes=Buffer.byteLength(body);
+  const notice=lineFooter(end,total);
   return text===body+notice && only(next,["kind","offset","limit"]) &&
     next.kind==="line" && next.offset===end+1 && next.limit===count &&
     only(meta,["truncated","truncatedBy","totalLines","totalBytes","outputLines","outputBytes",
