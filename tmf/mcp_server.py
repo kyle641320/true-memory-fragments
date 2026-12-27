@@ -9,7 +9,7 @@ from typing import Any, Callable
 from .explain import explain_claim, full_view, thin_view
 from .freshness import check_freshness
 from .git import GitRepo
-from .retrieve import compact_context, source_fields, retrieve_text, reverse_callers, reverse_readers, reverse_writers, reverse_subtypes, reverse_implementors
+from .retrieve import pack_context_claims, source_fields, retrieve_text, reverse_callers, reverse_readers, reverse_writers, reverse_subtypes, reverse_implementors
 from .store import Store
 from .warm import warm_is_complete, warm_repo
 from .index import EDGE_ENDPOINT_FIELDS
@@ -234,59 +234,7 @@ class McpService:
     def tmf_context(self, question: str, max_chars: int | None = None) -> dict[str, Any]:
         budget = max(180, int(max_chars)) if max_chars is not None else 3000
         payload = self._context_payload(question, budget)
-        def size(obj: Any) -> int:
-            return len(json.dumps(obj, ensure_ascii=False, sort_keys=True))
-        if size(payload) <= budget:
-            return payload
-        payload = dict(payload)
-        payload["truncated"] = True
-        full_claims = list(payload.get("claims", []))
-        # Linear, deterministic packing. Preserve a compact relation before claim
-        # stubs so graph evidence does not disappear precisely at small budgets.
-        # stub. Stop before exceeding budget instead of O(n^2) re-serializing.
-        full_relations = list(payload.get("relations", []))
-        payload["relations"] = []
-        payload["claims"] = []
-        for relation in full_relations:
-            compact = {k: relation[k] for k in ("for", "kind", "edge_id", "endpoints", "endpoint_hints", "coverage", "unresolved") if k in relation}
-            trial_relation = dict(payload)
-            trial_relation["relations"] = [*payload["relations"], compact]
-            if size(trial_relation) <= budget:
-                payload = trial_relation
-            else:
-                break
-        packed: list[dict[str, Any]] = []
-        trial = dict(payload)
-        trial["claims"] = packed
-        for c in full_claims:
-            full_trial = dict(trial)
-            full_trial["claims"] = [*packed, c]
-            if size(full_trial) <= budget:
-                packed.append(c)
-                trial = full_trial
-                continue
-            stub = {
-                "stub": True,
-                "claim_id": c.get("id"),
-                "scope": c.get("scope"),
-                "qualname": c.get("qualname"),
-                "anchor": (c.get("anchors") or [None])[0],
-                "expand": "tmf_explain",
-            }
-            stub_trial = dict(trial)
-            stub_trial["claims"] = [*packed, stub]
-            if size(stub_trial) <= budget:
-                packed.append(stub)
-                trial = stub_trial
-            else:
-                break
-        if packed or size(trial) <= budget:
-            return trial
-        minimal = {"question": str(question), "view": "thin_context", "coverage": "partial", "truncated": True, "max_chars": budget, "claims": [], "relations": [], "source_fallback_paths": []}
-        while size(minimal) > budget and minimal.get("question"):
-            minimal["question"] = minimal["question"][:-10]
-        minimal.update({k: payload[k] for k in ("source_notices",) if k in payload})
-        return compact_context(minimal, budget)
+        return pack_context_claims(payload, budget, compact_relations=True)
 
     def tmf_warm(self, path: str | None = None) -> dict[str, Any]:
         # Optional path is accepted only as a repo-root containment check. Warming remains

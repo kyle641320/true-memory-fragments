@@ -52,6 +52,68 @@ def source_fields(result: RetrieveResult) -> dict[str, Any]:
     return fields
 
 
+def pack_context_claims(payload: dict[str, Any], budget: int, *,
+                        compact_relations: bool = False) -> dict[str, Any]:
+    """Reserve ranked locators before expanding details, without changing source notices."""
+    import json
+
+    def size(value: Any) -> int:
+        return len(json.dumps(value, ensure_ascii=False, sort_keys=True))
+
+    if size(payload) <= budget:
+        return payload
+    claims = payload["claims"]
+    packed: list[dict[str, Any]] = []
+    relations: list[dict[str, Any]] = []
+    out = {**payload, "truncated": True, "claims": packed, "relations": relations}
+    remaining = budget - size(out)
+
+    def add(row: dict[str, Any], *, prefer_full: bool) -> bool:
+        nonlocal remaining
+        stub = {"stub": True, "claim_id": row.get("id"), "scope": row.get("scope"),
+                "qualname": row.get("qualname"), "anchor": (row.get("anchors") or [None])[0],
+                "expand": "tmf_explain"}
+        separator = 2 if packed else 0  # JSON list separator: ", "
+        full_cost, stub_cost = size(row) + separator, size(stub) + separator
+        if min(full_cost, stub_cost) > remaining:
+            return False
+        if full_cost <= stub_cost or (prefer_full and full_cost <= remaining):
+            packed.append(row)
+            remaining -= full_cost
+        else:
+            packed.append(stub)
+            remaining -= stub_cost
+        return True
+
+    # A contract and its function can be separate high-ranking hits. The
+    # default server also retains compact graph evidence before lower ranks.
+    priority = 2
+    for row in claims[:priority]:
+        if not add(row, prefer_full=False):
+            break
+    if compact_relations:
+        for relation in payload["relations"]:
+            keys = ("for", "kind", "edge_id", "endpoints", "endpoint_hints", "coverage", "unresolved")
+            compact = {k: relation[k] for k in keys if k in relation}
+            cost = size(compact) + (2 if relations else 0)
+            if cost > remaining:
+                break
+            relations.append(compact)
+            remaining -= cost
+    for i, entry in enumerate(packed):
+        row = claims[i]
+        if entry is not row:
+            extra = size(row) - size(entry)
+            if extra <= remaining:
+                packed[i] = row
+                remaining -= extra
+    if len(packed) == priority:
+        for row in claims[priority:]:
+            if not add(row, prefer_full=True):
+                break
+    return compact_context(out, budget)
+
+
 def compact_context(payload: dict[str, Any], budget: int) -> dict[str, Any]:
     """Keep a reason even if paths and the original question do not fit."""
     import json

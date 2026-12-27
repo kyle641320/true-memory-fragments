@@ -14,7 +14,7 @@ from .explain import explain_claim, full_view, thin_view
 from .freshness import check_freshness
 from .git import GitRepo
 from .legacy_freshness import request_scope_maps
-from .retrieve import compact_context, source_fields, retrieve_text, reverse_callers, reverse_readers, reverse_writers
+from .retrieve import pack_context_claims, source_fields, retrieve_text, reverse_callers, reverse_readers, reverse_writers
 from .readonly_store import ReadOnlyStore
 from .stale_slice import plan_stale_slice
 
@@ -217,29 +217,7 @@ class McpService:
     def tmf_context(self, question: str, max_chars: int | None = None) -> dict[str, Any]:
         budget = max(180, int(max_chars)) if max_chars is not None else 3000
         payload = self._context_payload(question, budget)
-        encode = lambda value: len(json.dumps(value, ensure_ascii=False, sort_keys=True))
-        if encode(payload) <= budget:
-            return payload
-        payload = dict(payload)
-        payload["truncated"] = True
-        payload["relations"] = []
-        packed = []
-        for claim in payload.get("claims", []):
-            trial = dict(payload)
-            trial["claims"] = [*packed, claim]
-            if encode(trial) <= budget:
-                packed.append(claim)
-                continue
-            stub = {"stub": True, "claim_id": claim.get("id"), "scope": claim.get("scope"), "qualname": claim.get("qualname"), "anchor": (claim.get("anchors") or [None])[0], "expand": "tmf_explain"}
-            trial["claims"] = [*packed, stub]
-            if encode(trial) <= budget:
-                packed.append(stub)
-            else:
-                break
-        payload["claims"] = packed
-        while encode(payload) > budget and payload.get("question"):
-            payload["question"] = payload["question"][:-10]
-        return compact_context(payload, budget)
+        return pack_context_claims(payload, budget)
 
     @staticmethod
     def _assist_error(code: str, message: str) -> dict[str, str]:
