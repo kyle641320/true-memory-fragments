@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .edges import resolve_call_edges, resolve_read_edges, resolve_write_edges, resolve_env_read_edges, resolve_config_key_read_edges
-from .extract import ApiNode, ClassNode, ConfigNode, DeclarationNode, FunctionNode, extract_apis, extract_classes, extract_configs, extract_declarations, extract_functions, extract_sql_declarations, function_interface
+from .extract import ApiNode, ClassNode, ConfigNode, DeclarationNode, FunctionNode, extract_apis, extract_classes, extract_configs, extract_declarations, extract_functions, extract_sql_declarations, function_interface, FunctionInterfaces
 from .backends import SemanticExtractorBackend
 from .contracts import derive_contract_candidate_with_command, sanitize_contract_candidate
 from .java_extract import JAVA_DEGRADE_HINT, extract_java_apis, extract_java_functional_apis, extract_java_feign_apis, extract_java_classes, extract_java_fields, extract_java_methods, java_status, resolve_java_inherit_edges, resolve_java_call_edges, resolve_java_field_edges, resolve_java_override_edges, resolve_java_type_use_edges, resolve_java_inject_edges, resolve_java_topic_edges, resolve_java_event_type_edges, resolve_java_saga_definitions, resolve_java_configuration_properties, resolve_java_spring_declarations, resolve_java_persistence_declarations, resolve_java_repository_declarations, resolve_java_mybatis_declarations, resolve_java_cache_declarations, resolve_java_scheduling_declarations, resolve_java_transaction_declarations, resolve_java_async_declarations, resolve_java_retry_declarations, resolve_java_circuit_breaker_declarations, resolve_java_rate_limiter_declarations, resolve_java_bulkhead_declarations, resolve_java_time_limiter_declarations, resolve_java_resilience4j_retry_declarations, resolve_java_pre_authorize_declarations, resolve_java_roles_allowed_declarations, resolve_java_secured_declarations, resolve_java_post_authorize_declarations, resolve_java_exception_handler_declarations, resolve_java_controller_advice_declarations, resolve_java_rest_controller_advice_declarations, resolve_java_init_binder_declarations, resolve_java_model_attribute_declarations, resolve_java_response_status_declarations, resolve_java_session_attributes_declarations, resolve_java_cross_origin_declarations, resolve_java_rest_controller_declarations, resolve_java_controller_declarations, resolve_java_service_declarations, resolve_java_component_declarations, resolve_java_repository_stereotype_declarations, resolve_java_configuration_declarations, resolve_java_bean_declarations, resolve_java_primary_declarations, resolve_java_lazy_declarations, resolve_java_post_construct_declarations, resolve_java_autowired_declarations, resolve_java_resource_declarations, resolve_java_singleton_declarations, resolve_java_inject_declarations, resolve_java_named_declarations, resolve_java_pre_destroy_declarations, resolve_java_scope_declarations, resolve_java_response_body_declarations, resolve_java_pre_filter_declarations, resolve_java_post_filter_declarations, java_method_interface, java_node_id
@@ -273,7 +273,7 @@ def derive_file_claim(repo: GitRepo, path: str) -> Claim:
     return verify_observed_claim(claim, text)
 
 
-def derive_function_claim(repo: GitRepo, fn: FunctionNode, graph: dict | None = None) -> Claim:
+def derive_function_claim(repo: GitRepo, fn: FunctionNode, graph: dict | None = None, *, interfaces: FunctionInterfaces | None = None) -> Claim:
     text = repo.read_file(fn.path)
     blob = repo.blob_sha(fn.path)
     head = repo.head()
@@ -305,7 +305,7 @@ def derive_function_claim(repo: GitRepo, fn: FunctionNode, graph: dict | None = 
             "summary": f"v1 observed Python function {fn.qualname}; exact behavior lives in source anchors.",
             "keywords": fn.keywords,
             "qualname": fn.qualname,
-            "interface": function_interface(text, fn),
+            "interface": function_interface(text, fn, index=interfaces),
             "anchors": [{"path": fn.path, "line_start": fn.line_start, "line_end": fn.line_end}],
             "graph": graph,
             "notes": ["fn_hash is computed from Python tokenize token stream over the current working-tree function span; comments/trivia ignored, literals/identifiers preserved."],
@@ -472,12 +472,12 @@ def _contract_checks(interface: dict, slots: dict) -> dict:
     return {"accepted": True, "mechanical_source": "interface", "param_names": param_names, "allowed_raises": sorted(allowed_raises)}
 
 
-def derive_contract_claim(repo: GitRepo, fn: FunctionNode, graph: dict | None = None) -> Claim | None:
+def derive_contract_claim(repo: GitRepo, fn: FunctionNode, graph: dict | None = None, *, interfaces: FunctionInterfaces | None = None) -> Claim | None:
     # Contracts are only useful for non-trivial bodies. Keep tiny functions as source-is-best.
     if (fn.line_end - fn.line_start + 1) < 5:
         return None
     text = repo.read_file(fn.path)
-    interface = function_interface(text, fn)
+    interface = function_interface(text, fn, index=interfaces)
     if not interface:
         return None
     blob = repo.blob_sha(fn.path)
@@ -1549,6 +1549,7 @@ def derive_claims_for_path(repo: GitRepo, path: str, *, use_model: bool = False,
             graph["subscribes_to_unresolved"] = [x for x in unresolved_topics_by_source.get(claim.id, []) if x.get("edge_kind") == "subscribes_to"]
             graph["topic_coverage"] = "partial"
 
+    interfaces = FunctionInterfaces(text) if functions else None
     if use_model:
         model_claims = derive_model_function_claims(repo, functions, model=model)
         model_ids = {claim.id for claim in model_claims}
@@ -1585,10 +1586,10 @@ def derive_claims_for_path(repo: GitRepo, path: str, *, use_model: bool = False,
                 "reads_config_key_unresolved": unresolved_config_key_reads_by_reader.get(stable_function_claim_id(fn.path, fn.qualname), []),
                 "reads_config_key_coverage": "partial",
             }
-            claim = derive_function_claim(repo, fn, graph=graph)
+            claim = derive_function_claim(repo, fn, graph=graph, interfaces=interfaces)
             if claim.id not in model_ids:
                 claims.append(claim)
-            contract = derive_contract_claim(repo, fn, graph=graph)
+            contract = derive_contract_claim(repo, fn, graph=graph, interfaces=interfaces)
             if contract is not None:
                 claims.append(contract)
     else:
@@ -1608,9 +1609,9 @@ def derive_claims_for_path(repo: GitRepo, path: str, *, use_model: bool = False,
                 "reads_config_key_unresolved": unresolved_config_key_reads_by_reader.get(stable_function_claim_id(fn.path, fn.qualname), []),
                 "reads_config_key_coverage": "partial",
             }
-            fn_claim = derive_function_claim(repo, fn, graph=graph)
+            fn_claim = derive_function_claim(repo, fn, graph=graph, interfaces=interfaces)
             claims.append(fn_claim)
-            contract = derive_contract_claim(repo, fn, graph=graph)
+            contract = derive_contract_claim(repo, fn, graph=graph, interfaces=interfaces)
             if contract is not None:
                 claims.append(contract)
     edge_claims = [claim for edge in edges if (claim := derive_call_edge_claim(repo, edge, fn_anchor_by_id)) is not None]

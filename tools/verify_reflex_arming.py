@@ -87,7 +87,13 @@ def main() -> int:
         run(["git", "add", "service.py"])
         run(["git", "commit", "-m", "fixture baseline"])
         cli = python_args + ["-m", "tmf.cli"]
-        run(cli + ["warm", "--repo", str(repo)])
+        def warm_fixture():
+            # Keep the smoke usable with older wheels that lack --require-path.
+            result = json.loads(run(cli + ["warm", "--repo", str(repo)]).stdout)
+            if result.get("coverage") != "complete" or result.get("failed_files") != {}:
+                raise AssertionError(f"Fixture warm incomplete: {result}. Resolve failures and retry warm.")
+
+        warm_fixture()
         assert (repo / ".tmf").is_dir(), "fixture must have a warmed engine"
 
         def doctor(armed: bool) -> dict:
@@ -150,7 +156,7 @@ def main() -> int:
             java_target.write_text(java_original, encoding="utf-8")
             run(["git", "add", "Service.java"])
             run(["git", "commit", "-m", "Java fixture baseline"])
-            run(cli + ["warm", "--repo", str(repo)])
+            warm_fixture()
             # Assert actual production representation and T0 freshness, not
             # hand-built claims or a hook's self-declared capabilities.
             probe = (

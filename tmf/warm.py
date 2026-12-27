@@ -767,3 +767,31 @@ def warm_repo(repo_root: str | Path) -> dict[str, Any]:
         if store.is_foreign_store():
             store.clear_foreign_marker()
         return {"coverage": coverage, "derived": derived, "skipped": skipped, "files": len(paths), "failed_files": failed_files, "index_callees": index_callees, "renamed_claims": renamed_claims, "deleted_missing_claims": deleted_missing_claims, "migrated_legacy_java_claims": legacy_java_claims, "migrated_legacy_java_paths": len(legacy_java_paths)}
+
+
+def required_path_failures(repo_root: str | Path, paths: list[str], result: dict) -> dict[str, str]:
+    """Check file coverage only. A checkpoint alone may record a timeout."""
+    from .ids import stable_file_claim_id
+
+    repo = GitRepo(repo_root)
+    store = Store(repo.root)
+    errors = {}
+    with store.write_lock():
+        manifest = _load_json(_tmf_file(store, WARM_MANIFEST), {})
+        for path in dict.fromkeys(paths):
+            failure = result["failed_files"].get(path) or manifest.get("failed_files", {}).get(path)
+            if failure:
+                errors[path] = failure.get("reason", "warm failed")
+                continue
+            expected = manifest.get("warmed_files", {}).get(path)
+            if not expected:
+                errors[path] = "not indexed; check the supported repository-relative path and ignore rules"
+                continue
+            claim = store.get_claim(stable_file_claim_id(path))
+            if (claim is None or claim.scope != "file" or not any(
+                b.path == path and b.file_blob == expected for b in claim.bindings
+            )):
+                errors[path] = "missing or mismatched file claim"
+            elif repo.blob_sha(path) != expected:
+                errors[path] = "source changed since warm"
+    return errors

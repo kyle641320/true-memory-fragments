@@ -10,7 +10,7 @@ from .explain import explain_claim, full_view, render_reviewer_text, thin_view
 from .freshness import check_freshness
 from .git import GitRepo
 from .retrieve import source_fields, refresh_path, retrieve_path, retrieve_text, reverse_callers
-from .warm import warm_repo
+from .warm import required_path_failures, warm_repo
 from .contract_warm import warm_contracts
 from .batch_warm import batch_warm
 from .store import Store
@@ -99,7 +99,15 @@ def cmd_warm(args: argparse.Namespace) -> int:
     if getattr(args, "contracts", False):
         print(json.dumps(warm_contracts(args.repo, command=args.contract_command, limit=args.limit, sample_limit=args.sample_limit), ensure_ascii=False, indent=2))
     else:
-        print(json.dumps(warm_repo(args.repo), ensure_ascii=False, indent=2))
+        result = warm_repo(args.repo)
+        if args.require_path:
+            errors = required_path_failures(args.repo, args.require_path, result)
+            result["required_path_failures"] = errors
+            if errors:
+                result["retry"] = "Resolve listed failures, then repeat the same warm command to resume."
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        if result.get("required_path_failures"):
+            return 1
     return 0
 
 
@@ -225,7 +233,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     warm = sub.add_parser("warm", help="derive supported claims for a repository into .tmf/ and build indexes")
     warm.add_argument("--repo", default=".")
-    warm.add_argument("--contracts", action="store_true", help="resumably warm true-model semantic contract claims for non-trivial Python functions")
+    mode = warm.add_mutually_exclusive_group()
+    mode.add_argument("--require-path", action="append", metavar="PATH",
+                      help="fail if this repository-relative file is not indexed at its current version (repeatable)")
+    mode.add_argument("--contracts", action="store_true", help="resumably warm true-model semantic contract claims for non-trivial Python functions")
     warm.add_argument("--contract-command", help="model command for --contracts; defaults to TMF_MODEL_COMMAND")
     warm.add_argument("--limit", type=int, help="optional max functions to process this run")
     warm.add_argument("--sample-limit", type=int, default=20, help="number of contract samples with embedded source spans to write")

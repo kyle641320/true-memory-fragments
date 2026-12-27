@@ -765,26 +765,33 @@ def _signature_text(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
     ret = _annotation_text(node.returns)
     return f"{prefix} {node.name}(" + ", ".join(parts) + ")" + (f" -> {ret}" if ret else "")
 
-def function_interface(source: str, fn: FunctionNode) -> dict[str, object]:
-    tree = ast.parse(source)
-    target: ast.FunctionDef | ast.AsyncFunctionDef | None = None
-    stack: list[str] = []
-    class V(ast.NodeVisitor):
-        def visit_ClassDef(self, node: ast.ClassDef) -> None:
-            stack.append(node.name); self.generic_visit(node); stack.pop()
-        def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-            nonlocal target
-            q = ".".join([*stack, node.name])
-            if q == fn.qualname and int(getattr(node, "lineno", 0)) == fn.line_start:
-                target = node
-            stack.append(node.name); self.generic_visit(node); stack.pop()
-        def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-            nonlocal target
-            q = ".".join([*stack, node.name])
-            if q == fn.qualname and int(getattr(node, "lineno", 0)) == fn.line_start:
-                target = node
-            stack.append(node.name); self.generic_visit(node); stack.pop()
-    V().visit(tree)
+class FunctionInterfaces(ast.NodeVisitor):
+    """One exact source snapshot, owned by a single derivation, never global."""
+
+    def __init__(self, source: str):
+        self.source = source
+        self.stack: list[str] = []
+        self.nodes: dict[tuple[str, int], ast.FunctionDef | ast.AsyncFunctionDef] = {}
+        self.visit(ast.parse(source))
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.stack.append(node.name)
+        self.generic_visit(node)
+        self.stack.pop()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self.nodes[(".".join([*self.stack, node.name]), node.lineno)] = node
+        self.stack.append(node.name)
+        self.generic_visit(node)
+        self.stack.pop()
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+
+def function_interface(source: str, fn: FunctionNode, *, index: FunctionInterfaces | None = None) -> dict[str, object]:
+    if index is None or index.source != source:
+        index = FunctionInterfaces(source)
+    target = index.nodes.get((fn.qualname, fn.line_start))
     if target is None:
         return {}
     return {

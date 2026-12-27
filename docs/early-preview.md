@@ -39,6 +39,24 @@ old hook copy. Install the `[java]` extra in that hook's interpreter. Run a norm
 v10 invalidates older derived claims and rebuilds their resolution dependencies.
 Do not equate a complete file index with complete semantic call-graph recall.
 
+## Check required files during warm (source checkout after rc14)
+
+By default, a successful process exit can still mean partial coverage. Inspect
+`coverage` and `failed_files`. For a targeted acceptance check, use repository-relative
+paths, for example:
+
+```sh
+tmf warm --repo /path/to/repo --require-path src/api.py --require-path src/config.py
+```
+
+Exit 1 and `required_path_failures` identify required files that timed out, have no
+matching file record or no longer match the working tree. Check paths and ignore
+rules, resolve the reported problem and repeat the same command. Successful
+checkpoints can be reused. An unrelated timeout remains visible in
+`failed_files` without failing the targeted check. This option is for normal
+`warm`, not `--contracts` or `batch-warm`. It does not certify function coverage,
+MCP routing or write protection. Query a known symbol separately.
+
 ## Bind the server to the task worktree
 
 With [uv](https://docs.astral.sh/uv/) installed, start the server directly:
