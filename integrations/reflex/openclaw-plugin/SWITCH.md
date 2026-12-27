@@ -1,4 +1,4 @@
-# Staging source-v1 and JSON observations (rc14)
+# Staging source-v1 and JSON observations (rc15)
 
 This is a **rollback floor** for the OpenClaw reflex plugin, not a general
 index migration. Install one complete checkout at a time via the plugin
@@ -17,14 +17,14 @@ continues checking existing bindings. In the checks below, `to-prepare`
 and `to-active` assume equally capable builds; they do not certify an older
 binary or an in-flight tool call.
 
-The published rc14 source archive and Git tag are the **opt-in** build.
+The published rc15 source archive and Git tag are the **opt-in** build.
 The **prepare-only** checkout is the first parent of the tag, with the same
 implementation and a fixed ceiling. To stage both from a Git checkout with
 the tag and its parent available:
 
-    git worktree add --detach ../tmf-rc14-prepare 'v0.1.0rc14^'
-    git worktree add --detach ../tmf-rc14-opt-in v0.1.0rc14
-    git diff --name-only 'v0.1.0rc14^' v0.1.0rc14
+    git worktree add --detach ../tmf-rc15-prepare 'v0.1.0rc15^'
+    git worktree add --detach ../tmf-rc15-opt-in v0.1.0rc15
+    git diff --name-only 'v0.1.0rc15^' v0.1.0rc15
 
 The diff must list only `integrations/reflex/openclaw-plugin/rollout.ts`.
 Install dependencies separately in both plugin directories. Use the
@@ -61,7 +61,7 @@ capacity by reading the same state directory. Unsupported dynamic
 dispatch, missing evidence and changes outside the tool hooks remain outside
 the guarantee. Neither build adds general filesystem locking.
 
-Before considering a downgrade to stock rc11, use the **rc14** checker:
+Before considering a downgrade to stock rc11, use the **rc15** checker:
 
     node switch-check.cjs to-rc11 /physical/repo/.tmf
 

@@ -1,5 +1,9 @@
 # True Memory Fragments release notes
 
+## Python 0.1.0rc15 · 2026-12-27
+
+Reuse Python function lookups during indexing and optionally fail warm when required file coverage is missing. [Scope and upgrade](docs/releases/0.1.0rc15.md).
+
 ## Python 0.1.0rc14 · 2026-12-27
 
 Avoid repeated parsing in the read-only MCP locator when multiple claims reference the same changed Python source. [Scope and upgrade](docs/releases/0.1.0rc14.md).
