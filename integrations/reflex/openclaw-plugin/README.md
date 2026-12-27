@@ -232,6 +232,20 @@ If a receipt was lost, check the actual target before resubmitting. Nothing is
 automatically replayed. A successful receipt alone is insufficient: every planned
 target and the required dependency versions must agree before release.
 Python implicit dependencies keep their previous digests until this verification.
+
+For example, A and B both call the same Python function. If A is blocked
+and you read the current function, B need not request the same read again.
+This applies to a caller successfully recorded in this session instance
+and checkout with no subsequent block. Every mismatch must be a known
+source-v1 span fully covered by verified Read pages for the current bytes.
+Expiry does not undo a block. On cache eviction or restart the normal checks
+apply again. A self-write, another reader, or an index refresh is not a Read.
+A patch that also changes the evidence being reused must be split: update
+the dependency first and read its final version before editing the caller.
+If both drafts were blocked, each still requires its own revision or
+`tmf_keep` choice. A pending work basis survives restart as before.
+A verified write advances only the caller that was actually written.
+
 Java continues to use its existing dependency checks.
 
 Finish outstanding writes before changing versions: rc9 cannot read rc10 work bindings, and rc10 cannot recover notices already lost by rc9. This feature does not make an entire checkout

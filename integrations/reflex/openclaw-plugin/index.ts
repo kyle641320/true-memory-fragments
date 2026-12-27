@@ -62,13 +62,18 @@ interface Pending { keep?:KeepChoice; generation: symbol; ttlMs: number; collisi
 interface ReadCandidate { pendingKey: string; generation: symbol; paths: string[]; blobs: Map<string,string>; params: Record<string,unknown>; file: string; }
 interface MutationCandidate { keep?:KeepChoice; pendingKey: string; generation: symbol; file: string; draft: string; }
 interface RestoredBasis { withdrawn:Set<string>; file:string; pendingKey:string; basis:ReturnType<typeof workBasis> }
-interface Preparation { identity: string; candidates: MutationCandidate[]; restored:RestoredBasis[]; }
+// Only known, successfully recorded callers are eligible. A notice revokes
+// this generation immediately; timeout, eviction or restart never restores it.
+const recordedCallers=new Map<string,symbol>();
+type ReusedReads = Map<string,{key:string; generation:symbol; items:StalePath[]}>;
+interface Preparation { reused:ReusedReads; identity: string; candidates: MutationCandidate[]; restored:RestoredBasis[]; }
 interface RoutedTarget {event:any;file:string;repo:RepoConfig;}
 interface MutationBatch {
+  reused:ReusedReads;
   fingerprint:string; root:string; scope:string; plan:MutationPlan;
   candidates:MutationCandidate[]; observations:Set<string>; restored:RestoredBasis[];
 }
-interface SourceAttempt {beforeBlob?:string; path:string; expected:string; tool:string; scope:string; window?:string}
+interface SourceAttempt {reused?:StalePath[]; beforeBlob?:string; path:string; expected:string; tool:string; scope:string; window?:string}
 
 const pending = new Map<string, Pending>();
 const reads = new Map<string, ReadCandidate[]>();
@@ -298,12 +303,13 @@ function parseDecision(proc: ReturnType<typeof spawnSync>): any|undefined {
 }
 // Reads of an implicit Python dependency are provisional for this target.
 // Pass the verified version to the retry, never to unrelated checks.
-function effectiveEdges(state:string,session:string,rel:string,active?:Pending) {
+function effectiveEdges(state:string,session:string,rel:string,active?:Pending,reused:StalePath[]=[]) {
   const edges=pythonEdges(state,session,rel);
-  if (active) for (const item of active.collision.stale_paths) {
+  for (const item of active?.collision.stale_paths ?? reused) {
     const source=item.implicit;
-    if (!source?.current || !active.observed.has(item.path)) continue;
-    const edge=edges.find(e=>e.use===source.use && e.digest===source.digest);
+    if (!source?.current || (active && !active.observed.has(item.path))) continue;
+    const edge=edges.find(e=>e.use===source.use && e.digest===source.digest &&
+      e.path===source.path && e.qualname===source.qualname);
     if (edge) edge.digest=source.current;
   }
   return edges;
@@ -459,6 +465,7 @@ function block(config:PluginConfig, code:string, pendingValue?:Pending): any {
     draft_unverified:"TMF dual gate [draft_unverified]: could not determine the resulting target content. Submit an applicable edit against the current file.",
     stale_retry:`TMF dual gate [stale_retry]: the target file would have the same content as a blocked draft. Read current source and submit a corrected retry.`,
     unchanged_java_use:"TMF [unchanged_java_use]: The proposed edit still contains a recorded use of the changed dependency on the affected call path. Reconsider that use before retrying.",
+    split_dependency:"TMF [split_dependency]: This patch also changes the dependency just read. Apply that change separately and read its final version before editing the caller.",
     source_changed:`TMF dual gate [source_changed]: source changed again after the collision/read; re-warm and Read the current exact source.`,
     missing:`TMF dual gate [missing]: a required source is missing or renamed. No rename is guessed; rediscover explicitly and re-establish TMF state.`,
     workspace_changed:"TMF [workspace_changed]: The workspace root changed. Check the checkout and reload the plugin before continuing.",
@@ -751,6 +758,50 @@ function compareBasis(check:ReturnType<typeof checkSource>,basis:ReturnType<type
     blocked_tool:event.toolName,blocked_target_path:rel,stale_paths:paths};
 }
 
+// A verified Read can inform another caller, never authorize a pending draft.
+// Require all changes to be established source spans. Do not infer coverage
+// from a refreshed index, a self-write or a prior whole-file work basis.
+function coveredChanges(key:string,session:string,repo:RepoConfig,file:string,items:StalePath[]) {
+  const scope=repoKey(repo), root=canonicalRepo(repo).repoRoot;
+  const snapshots=new Map<string,{blob:string;lines:string[]}>();
+  return items.length>0 && items.every(item=>{
+    const edge=item.implicit, anchor=item.anchor;
+    if (!edge?.current || edge.basis!=="source-v1" || edge.resource ||
+        edge.path!==item.path || !item.path.endsWith(".py") || !item.current_source_blob ||
+        !anchor?.reliable || !anchor.line_start || !anchor.line_end) return false;
+    const read=sourcePages.get(scopedKey(key,session,scope,item.path));
+    if (!read?.nativePages?.some(([a,b])=>coversAnchor({offset:a,limit:b-a+1},item))) return false;
+    let snapshot=snapshots.get(item.path);
+    if (!snapshot) {
+      const dep=path.resolve(root,item.path);
+      if (dep===file || !inside(dep,root) || fs.realpathSync(dep)!==dep ||
+          fs.statSync(dep).size>1048576) return false;
+      const bytes=fs.readFileSync(dep);
+      if (crypto.createHash("sha256").update(bytes).digest("hex")!==read.sha) return false;
+      const blob=crypto.createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest("hex");
+      snapshot={blob,lines:bytes.toString("utf8").split(/(?<=\n)/)};
+      snapshots.set(item.path,snapshot);
+    }
+    if (snapshot.blob!==item.current_source_blob) return false;
+    // Require the exact lines hashed by the parser, even if its anchor
+    // and the observed function were obtained from different snapshots.
+    const span=snapshot.lines.slice(anchor.line_start-1,anchor.line_end).join("");
+    return crypto.createHash("sha256").update(span).digest("hex")===edge.current;
+  });
+}
+function stillCovered(root:string,reused:ReusedReads) {
+  const checked=new Map<string,string>();
+  for (const {key,generation} of reused.values())
+    if (recordedCallers.get(key)!==generation || pending.has(key)) return false;
+  for (const {items} of reused.values()) for (const item of items) {
+    const dep=path.join(root,item.path);
+    const blob=checked.get(dep) ?? blobSha(dep);
+    if (!blob || blob!==item.current_source_blob || canonicalPath(dep)!==dep) return false;
+    checked.set(dep,blob);
+  }
+  return true;
+}
+
 function checkTarget({event,file,repo}:RoutedTarget,cwd:string,config:PluginConfig,ctx:HookContext,request:Preparation,pythonTarget?:string):any {
   const toolName=String(event.toolName||"").toLowerCase(), params=event.params||{};
   const identity=request.identity;
@@ -922,6 +973,13 @@ function checkTarget({event,file,repo}:RoutedTarget,cwd:string,config:PluginConf
     try {
       const basis=basisFor(repo,session,file);
       const withdrawn=new Set<string>();
+      const generation=recordedCallers.get(key);
+      if (generation && !active && !basis.bindings.size && file.endsWith(".py") && check.status===2 &&
+          check.decision?.schema_version==="tmf.reflex.collision.v1" &&
+          coveredChanges(identity,session,repo,file,check.decision.stale_paths)) {
+        request.reused.set(file,{key,generation,items:check.decision.stale_paths});
+        return undefined;
+      }
       compareBasis(check,basis,repo,file,event,withdrawn);
       if (check.status===2 && check.decision?.schema_version==="tmf.reflex.collision.v1")
         basis.retain(check.decision.stale_paths.filter((x:StalePath)=>!x.absent));
@@ -938,6 +996,7 @@ function checkTarget({event,file,repo}:RoutedTarget,cwd:string,config:PluginConf
     const draft=projectedDraft(toolName,params,collision.canonical_repo_root,cwd,file);
     const now=Date.now(), value:Pending={generation:Symbol("pending-generation"),ttlMs:config.pendingTtlMs||DEFAULT_TTL_MS,collision,session,sessionId:identities.get(identity)?.sessionId,cleanupKey:ctx.sessionKey ?? event.sessionKey,repoKey:repoKey(repo),createdAt:now,expiresAt:now+(config.pendingTtlMs||DEFAULT_TTL_MS),notices:0,observed:new Set(),pages:new Map(),blockedDrafts:new Set(draft===undefined?[]:[draft]),sourceChanged:false};
     offerKeep(config,value,file,draft);
+    recordedCallers.delete(key);
     pending.set(key,value);
     expire(); // a reused map slot must not retain the previous generation
 
@@ -970,7 +1029,7 @@ function finishRead(key:string,event:any,cwd:string,config:PluginConfig):void {
   }
 }
 // Only verified intervals are held here, never file contents or fragments across versions.
-const sourcePages=new Map<string,{session:string;sessionId?:string;sha:string;pages:[number,number][];blob?:string}>();
+const sourcePages=new Map<string,{session:string;sessionId?:string;sha:string;pages:[number,number][];nativePages?:[number,number][];blob?:string}>();
 function verifiedSources(key:string,session:string,scope:string,suffix:string,omit?:string) {
   const instance=identities.get(key)?.sessionId ?? null;
   const entries=[];
@@ -1041,7 +1100,9 @@ function recordSource(key:string, event:any, config:PluginConfig, target:NonNull
           rememberScript(stateRoot,owner,target.rel,digest);
         if (sourceRollout==="active") blob=digest;
       }
-      sourcePages.set(id,{session,sessionId:identities.get(key)?.sessionId,sha:attempt.expected,pages,blob});
+      // Self-writes can carry a baseline, but cannot supply a Read page.
+      const nativePages=mergePages(prior?.sha===attempt.expected ? prior.nativePages??[] : [],page);
+      sourcePages.set(id,{session,sessionId:identities.get(key)?.sessionId,sha:attempt.expected,pages,nativePages,blob});
     }
     if(target.file.endsWith(".py") || !complete) ranges=pages;
     if(isScriptInput(target.file)) {
@@ -1071,7 +1132,8 @@ function recordSource(key:string, event:any, config:PluginConfig, target:NonNull
       }
       const {repoRoot:root,stateRoot:state}=canonicalRepo(target.repo);
       const entries=verifiedSources(key,session,attempt.scope,".py",target.rel);
-      const previous=effectiveEdges(state,session,target.rel,pending.get(pendingKey(key,session,target.repo,target.file)));
+      const caller=pendingKey(key,session,target.repo,target.file);
+      const previous=effectiveEdges(state,session,target.rel,attempt.reused ? undefined : pending.get(caller),attempt.reused);
       if(!entries.length && !previous.length) return false;
       // Cold workspaces have no file gate. Do not mint a new protocol
       // dependency the not_warmed hook would be unable to check next time.
@@ -1089,7 +1151,15 @@ function recordSource(key:string, event:any, config:PluginConfig, target:NonNull
         // Inspection can run out of process. Commit only after every sibling
         // and the upstream versions have been checked again.
         const data=JSON.stringify(edges);
-        deferred?.push(()=>rememberScript(state,session,target.rel,data,"python-observed"));
+        deferred?.push(()=>{
+          rememberScript(state,session,target.rel,data,"python-observed");
+          recordedCallers.delete(caller);
+          if (edges.some((edge:PythonEdge)=>edge.basis==="source-v1")) {
+            if (recordedCallers.size>=RECEIPT_IDENTITY_CAPACITY)
+              recordedCallers.delete(recordedCallers.keys().next().value!);
+            recordedCallers.set(caller,Symbol("recorded-caller"));
+          }
+        });
       }
     }
     return false;
@@ -1103,7 +1173,7 @@ function stillRestored(root:string,restored:RestoredBasis[]) {
       ? absent(root,path.join(root,rel)) : blobSha(path.join(root,rel))===before));
 }
 
-function prepareMutation(key:string,event:any,items:any[],cwd:string,config:PluginConfig,{candidates,restored}:Preparation,
+function prepareMutation(key:string,event:any,items:any[],cwd:string,config:PluginConfig,{candidates,restored,reused}:Preparation,
                          bases:Map<string,string>) {
   const observations=new Set<string>();
   for (const item of items) {
@@ -1138,7 +1208,11 @@ function prepareMutation(key:string,event:any,items:any[],cwd:string,config:Plug
     const refused=checkTargetBase(config,target,path.relative(root,target),before);
     if (refused) return refused;
   }
-  if (!stillRestored(root,restored)) return block(config,"source_changed");
+  for (const {items} of reused.values()) {
+    if (items.some(item=>plan.expected.has(path.join(root,item.path))))
+      return block(config,"split_dependency");
+  }
+  if (!stillRestored(root,restored) || !stillCovered(root,reused)) return block(config,"source_changed");
   // No choice is spent when a sibling blocks the patch. Recheck the entire
   // batch before consuming any choices, never restore them on a failed write.
   for (const c of candidates) {
@@ -1155,7 +1229,7 @@ function prepareMutation(key:string,event:any,items:any[],cwd:string,config:Plug
     const active=pending.get(c.pendingKey);
     if (active) delete active.keep;
   }
-  mutations.set(key,{root,scope,plan,candidates,observations,restored,fingerprint});
+  mutations.set(key,{root,scope,plan,reused,candidates,observations,restored,fingerprint});
 }
 
 function finishMutation(key:string, event:any, cwd:string, config:PluginConfig):number|undefined {
@@ -1192,6 +1266,7 @@ function finishMutation(key:string, event:any, cwd:string, config:PluginConfig):
       rejected.upstream++; return;
     }
   }
+  if (!stillCovered(root,batch.reused)) { rejected.upstream++; return; }
   const confirmed=new Set<string>();
   const deferred: Array<()=>void>=[];
   if (verified && observations.size) {
@@ -1200,7 +1275,7 @@ function finishMutation(key:string, event:any, cwd:string, config:PluginConfig):
       if (!target || !observations.has(target.file) || (plan.changed && !plan.changed.has(target.file))) continue;
       const expected=plan.expected.get(target.file);
       const beforeBlob=plan.scripts?.get(target.file)?.before;
-      if (expected && recordSource(key,item,config,target,{path:target.rel,scope,tool,expected,beforeBlob},deferred))
+      if (expected && recordSource(key,item,config,target,{path:target.rel,scope,tool,expected,beforeBlob,reused:batch.reused.get(target.file)?.items},deferred))
         confirmed.add(target.file);
     }
   }
@@ -1213,7 +1288,7 @@ function finishMutation(key:string, event:any, cwd:string, config:PluginConfig):
       rejected.upstream++; return;
     }
   }
-  if (!stillRestored(root,restored)) { rejected.upstream++; return; }
+  if (!stillRestored(root,restored) || !stillCovered(root,batch.reused)) { rejected.upstream++; return; }
   // Use only the planned digest, never an unverified later disk read. Each
   // verified edit advances its author's existing basis, not any other reader's.
   if (verified && plan.scripts) {
@@ -1308,7 +1383,7 @@ function prepareCall(key:string,tool:string,targets:RoutedTarget[],items:any[],e
         window:readWindow(adjusted??event.params??{})};
     }
   }
-  const request:Preparation={identity:key,candidates:[],restored:[]};
+  const request:Preparation={reused:new Map(),identity:key,candidates:[],restored:[]};
   const bases=new Map<string,string>();
   if (mutationTools.has(tool)) {
     const session=JSON.parse(key)[0] as string;
@@ -1340,7 +1415,7 @@ function prepareCall(key:string,tool:string,targets:RoutedTarget[],items:any[],e
     return prepareMutation(key,event,items,cwd,config,request,bases);
   } catch {
     rejected.projection++;
-    if (request.candidates.length || request.restored.length || bases.size) return block(config,"draft_unverified");
+    if (request.reused.size || request.candidates.length || request.restored.length || bases.size) return block(config,"draft_unverified");
   }
 }
 export function runAfterToolCall(event:any,cwd:string,config:PluginConfig,ctx:HookContext={},
@@ -1382,6 +1457,10 @@ export function cleanupSession(event:any,ctx:HookContext={}):void {
   if (!session) return;
   const sessionId=ctx.sessionId ?? event?.sessionId;
   currentTasks.delete(session);
+  for(const key of recordedCallers.keys()){
+    const [owner,,,instance]=JSON.parse(key);
+    if(owner===session && (!sessionId || !instance || instance===sessionId)) recordedCallers.delete(key);
+  }
   for(const [id,entry] of sourcePages)
     if(entry.session===session && (!sessionId || !entry.sessionId || entry.sessionId===sessionId)) sourcePages.delete(id);
   for (const [id,owner] of identities) {
@@ -1401,7 +1480,7 @@ export function cleanupSession(event:any,ctx:HookContext={}):void {
 }
 export function debugState():any { expire(); return {pending:pending.size,reads:reads.size,mutations:[...mutations.values()].filter(b=>b.candidates.length).length}; }
 /** Clear transient state only. Never reopen a previously seen receipt tuple. */
-export function resetState():void { pending.clear(); reads.clear(); mutations.clear(); sourceAttempts.clear(); sourcePages.clear(); currentTasks.clear(); }
+export function resetState():void { pending.clear(); reads.clear(); mutations.clear(); sourceAttempts.clear(); sourcePages.clear(); recordedCallers.clear(); currentTasks.clear(); }
 export function debugReceiptIdentityState():any { return {size:identities.size,capacity:RECEIPT_IDENTITY_CAPACITY}; }
 
 export function runSessionStart(repo:RepoConfig,config:PluginConfig):string|undefined {

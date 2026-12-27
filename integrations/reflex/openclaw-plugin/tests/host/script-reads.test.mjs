@@ -75,6 +75,7 @@ function fixture(t,options={},data=source,interpreter=python,install={}){
       install.factoryId?{sessionKey:ctx.sessionKey,sessionId:install.factoryId}:ctx;
     const tool=toolName==='tmf_keep'?keep(factoryContext):all.find(x=>x.name===toolName);
     const result=await wrap(tool,ctx,{emitDiagnostics:false}).execute(toolCallId,params);
+    await install.beforeReceipt?.(toolName,params);
     await afterTool({...ctx,toolName,toolCallId,startedAt,startArgs:params,result});
     return toolName==='tmf_keep'?result.details.accepted:result;
   }
@@ -93,6 +94,97 @@ function fixture(t,options={},data=source,interpreter=python,install={}){
     (await keep({sessionKey:cwd+key}).execute(id,{notice})).details.accepted;
   return {read,save,disk,submit,mount,call,confirmed,record,advisory,unwrappedKeep};
 }
+
+// Two established callers, same reader and identical draft. A read is
+// evidence about the dependency; a keep is a decision about one caller.
+async function twoCallers(t,install={}) {
+  const other='ops/other.py';
+  const f=fixture(t,{pythonScriptEntries:[entry,other]},source+'def extra(): return 0\n',python,install);
+  f.save(other,start);
+  const writeOther=content=>f.call('write',{path:other,content}).then(r=>r.content[0].text);
+  await f.read();
+  assert.match(await f.submit(draft),/Success/);
+  assert.match(await writeOther(draft),/Success/);
+  const changed=change+'def extra(): return 0\n';
+  f.save(dep,changed);
+  const notice=text=>text.match(/"notice":"([^"]+)"/)[1];
+  const id=notice(await writeOther(next));
+  assert.equal(f.disk(other),draft);
+  return {...f,id,notice,changed,other,writeOther};
+}
+
+for (const tool of ['write','edit','apply_patch']) {
+  test('shared Python reread: '+tool+' reuses evidence, not a keep',async t=>{
+    const {read,call,id,disk,other,submit,save,changed,writeOther}=await twoCallers(t);
+    if(tool==='write') await read();
+    else { await read({limit:1}); await read({offset:2,limit:1}); }
+    if(tool!=='edit') assert.equal(await call('tmf_keep',{notice:id}),true);
+    assert.match(await submit(next,tool),/Success/);
+    assert.equal(disk(entry),next);
+    assert.equal(disk(other),draft);
+    if(tool==='edit'){
+      assert.match(await writeOther(next),/stale_retry/);
+      assert.equal(await call('tmf_keep',{notice:id}),true);
+    }
+    assert.match(await writeOther(next),/Success/);
+    assert.equal(disk(other),next);
+    assert.equal(await call('tmf_keep',{notice:id}),false);
+    // A verified write advances only this caller's own stored edge.
+    engine.resetState();
+    assert.match(await submit(draft,tool),/Success/);
+    save(dep,changed.replace('fen','cents'));
+    assert.match(await submit(next,tool),/need_read/);
+    assert.equal(disk(entry),draft);
+  });
+}
+for (const fault of ['postimage','upstream']) {
+  test('shared Python reread: no durable advance on failed '+fault+' check',async t=>{
+    const install={};
+    const {read,save,submit,disk,changed}=await twoCallers(t,install);
+    await read();
+    const before=engine.debugReceiptRejections()[fault];
+    install.beforeReceipt=(tool,args)=>{
+      if(tool==='write' && args.path===entry){
+        assert.equal(disk(entry),next);
+        if(fault==='upstream')save(dep,changed+'# later\n');
+        else save(entry,draft);
+      }
+    };
+    assert.match(await submit(next),/Success/);
+    assert.equal(engine.debugReceiptRejections()[fault],before+1);
+    delete install.beforeReceipt;
+    engine.resetState();
+    save(dep,changed);
+    const old=disk(entry);
+    assert.match(await submit(old===next?draft:next),/need_read.*rates\.py/);
+    assert.equal(disk(entry),old);
+  });
+}
+for (const scenario of ['already blocked','partial','other function','new instance','changed again']) {
+  test('shared Python reread: reject '+scenario,async t=>{
+    const {read,call,id,disk,submit,save,changed,notice}=await twoCallers(t);
+    const prior=scenario==='already blocked'?notice(await submit(next)):undefined;
+    if(scenario==='partial')await read({limit:1});
+    else if(scenario==='other function')await read({offset:3,limit:1});
+    else if(scenario==='new instance')await read({},'new','a');
+    else await read();
+    if(prior){
+      assert.notEqual(id,prior);
+      assert.equal(await call('tmf_keep',{notice:id}),true);
+    }
+    if(scenario==='changed again')save(dep,changed.replace('fen','cents'));
+    const msg=await submit(next);
+    assert.match(msg,prior?/stale_retry/:/need_read/);
+    assert.equal(disk(entry),draft);
+    if(prior){
+      assert.equal(notice(msg),prior);
+      assert.equal(await call('tmf_keep',{notice:prior}),true);
+      assert.match(await submit(next),/Success/);
+      assert.equal(disk(entry),next);
+    }
+  });
+}
+
 for(const tool of ['write','edit','apply_patch']) {
   test('configured script entry: first '+tool+' stops before disk, verified keep and prepare recheck',async t=>{
     const {read,save,disk,submit,call,mount,confirmed}=fixture(t,{pythonScriptEntries:[entry]});
@@ -272,4 +364,75 @@ test('active setting accepts a caller-selected shorter window, default setting l
   const page=await b.read();
   assert.equal(b.record.at(-1).limit,undefined);
   assert.ok(page.content[0].text.length>8000);
+});
+
+test('shared Python reread: expiry cannot erase a blocked choice',async t=>{
+  const {read,writeOther,disk,other,id,notice}=await twoCallers(t);
+  await read();
+  const now=Date.now;
+  try {
+    Date.now=()=>now()+24*3600*1000;
+    assert.equal(engine.debugState().pending,0);
+  } finally {Date.now=now;}
+  const retry=await writeOther(next);
+  assert.equal(disk(other),draft);
+  assert.notEqual(notice(retry),id);
+});
+
+test('shared Python reread: patch cannot also replace its evidence',async t=>{
+  const {read,call,disk,changed}=await twoCallers(t);
+  await read();
+  const hunk=(name,old,text)=>'*** Update File: '+name+'\n@@\n'+
+    old.trimEnd().split('\n').map(x=>'-'+x+'\n').join('')+
+    text.trimEnd().split('\n').map(x=>'+'+x+'\n').join('');
+  const input='*** Begin Patch\n'+hunk(entry,draft,next)+
+    hunk(dep,changed,changed.replace('fen','cents'))+'*** End Patch';
+  const result=await call('apply_patch',{input});
+  assert.equal(disk(entry),draft);
+  assert.equal(disk(dep),changed);
+  assert.match(result.content[0].text,/split_dependency/);
+});
+
+test('shared Python reread: a later notice cannot supply an earlier receipt',async t=>{
+  const install={};
+  const {read,call,disk,submit,save,changed}=await twoCallers(t,install);
+  await read();
+  const later=changed.replace('fen','cents');
+  let delayed=false;
+  install.beforeReceipt=async(tool,args)=>{
+    if(tool!=='write'||args.path!==entry) return;
+    delete install.beforeReceipt;
+    assert.equal(disk(entry),next);
+    save(dep,later);
+    assert.match(await submit(draft),/need_read/);
+    await read();
+    save(dep,changed);
+    delayed=true;
+  };
+  assert.match(await submit(next),/Success/);
+  assert.equal(delayed,true);
+  engine.resetState();
+  save(dep,later);
+  assert.match(await submit(draft),/need_read/);
+  assert.equal(disk(entry),next);
+});
+
+test('shared Python reread: restart never turns a blocked draft into a fresh caller',async t=>{
+  const {read,writeOther,disk,other,id,notice}=await twoCallers(t);
+  await read();
+  engine.resetState();
+  await read();
+  const retry=await writeOther(next);
+  assert.equal(disk(other),draft);
+  assert.notEqual(notice(retry),id);
+});
+test('shared Python reread: a self-write followed by an unrelated page is not a Read',async t=>{
+  const {read,call,submit,disk,changed}=await twoCallers(t);
+  await read();
+  const latest=changed.replace('fen','cents');
+  await call('write',{path:dep,content:latest});
+  assert.equal(disk(dep),latest);
+  await read({offset:3,limit:1});
+  assert.match(await submit(next),/need_read/);
+  assert.equal(disk(entry),draft);
 });
