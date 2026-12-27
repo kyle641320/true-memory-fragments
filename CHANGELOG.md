@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0rc17 · 2026-12-28
+
+Reuse verified Python dependency reads across eligible OpenClaw callers. Keep decisions remain target-specific. [Scope and upgrade](docs/releases/0.1.0rc17.md).
+
 ## 0.1.0rc16 · 2026-12-28
 
 Prioritize the first two ranked locations in compact MCP context. Add opt-in Python script entries and read pagination for short OpenClaw receipts. [Scope and upgrade](docs/releases/0.1.0rc16.md).
