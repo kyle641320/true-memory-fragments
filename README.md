@@ -4,26 +4,93 @@
 <a id="true-memory-fragments--stale-context-protection-for-ai-coding-agents"></a>
 <a id="stale-context-protection-for-ai-coding-agents"></a>
 
-**Catch stale writes before an agent edits a file or relies on a changed dependency.**
+**Before a coding agent writes, TMF checks whether the code it read has changed.**
 
-Agent A reads a price in dollars. Agent B changes the price to cents. A can now write a perfectly valid checkout function that charges 100 times too much. The two edits never touch the same file.
+[Run the demo](#demo) · [Choose an integration](#choose-an-integration) · [60 paired tasks](docs/validation/2026-12-18-reflex.md) · [Share a case](https://github.com/kyle641320/true-memory-fragments/discussions/37) · [中文](README.zh-CN.md)
 
-TMF tracks the code an agent relied on and checks whether it changed. In this example, the OpenClaw plugin can pause A’s write and show what to reread. Claude Code hooks check Python and Java files before edits. The MCP server answers code queries on demand.
+Agent A reads `price.ts`: a product costs **$12**. Agent B switches the unit to cents, so the same product now costs **1,200 cents**. A is about to write `dollars = price` in `cart.ts`. The edits touch different files. Git can merge both edits without a conflict, but checkout could charge **100 times the intended price**.
 
-**Target checks since rc8:** If another agent changes line 50 of a JS/TS file you read in full, the OpenClaw plugin can now pause your edit to line 10 before it reaches disk. Reread the file and decide whether to keep your edit. A verified write advances only your existing fingerprint. [How to upgrade and what is covered](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc17/docs/releases/0.1.0rc17.md).
+TMF’s OpenClaw plugin tells A that `price.ts` changed and pauses the write. The agent decides whether to change the code.
 
-**[Run the demo](#demo) · [OpenClaw](integrations/reflex/openclaw-plugin/README.md) · [Claude Code](integrations/reflex/README.md#claude-code) · [MCP](docs/early-preview.md) · [60 paired tasks](docs/validation/2026-12-18-reflex.md) · [中文](README.zh-CN.md)**
+## Demo
+
+**No model, API key, or running gateway required.** You'll need Git, Node.js 24 with npm, and Python 3.10+. Run in a new directory:
+
+```sh
+git clone --depth 1 https://github.com/kyle641320/true-memory-fragments.git
+cd true-memory-fragments/integrations/reflex/openclaw-plugin
+npm ci --ignore-scripts
+node demo.cjs
+```
+
+The [demo](integrations/reflex/openclaw-plugin/demo.cjs) runs two scripted sessions through the OpenClaw plugin in a temporary Git repository. Look for these lines:
 
 ```text
-A  READ         price.ts exports dollars
-B  CHANGED      price.ts now uses cents
 A  BLOCKED      cart.ts depends on changed price.ts (need_read)
 A  REREAD       current price.ts
 A  BLOCKED      same draft after reread (stale_retry)
 A  ALLOWED      revised cart.ts writes dollars = price / 100
+A  CONFIRMED    paired receipt and file contents agree; no pending recovery
 ```
 
-That [scripted OpenClaw demo](integrations/reflex/openclaw-plugin/demo.cjs) retries without an explicit choice. The agent still has to work out the conversion.
+The script checks that neither blocked attempt created `cart.ts`, then verifies the corrected file on disk. It runs offline after installation.
+
+<a id="install"></a>
+## Choose an integration
+
+| Goal | Start here | What runs |
+| --- | --- | --- |
+| Pause a write when a tracked dependency changes | [OpenClaw plugin](integrations/reflex/openclaw-plugin/README.md) | Source checkout, linked plugin, explicit repository and tool hooks |
+| Configure Python and Java checks for Claude Code | [Reflex hooks](integrations/reflex/README.md) · [Registration check](docs/reflex-doctor.md) | PreToolUse checks with separate setup and coverage |
+| Query code relationships over MCP | [PyPI rc17 and MCP guide](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc17/docs/early-preview.md) | Opt-in retrieval of source-bound claims |
+| See a stale claim drop out of the graph | [Offline graph demo](#graph-demo) | Python and Git, no model |
+
+**Installing the Python package alone does not enable write protection.** The OpenClaw plugin and Claude Code hooks require separate setup. MCP on its own answers queries without intercepting writes.
+
+To install or upgrade the Python engine (Python 3.10+):
+
+```sh
+python -m pip install --upgrade 'true-memory-fragments==0.1.0rc17'
+```
+
+For Java parsing, use `true-memory-fragments[java]==0.1.0rc17` instead.
+
+<a id="flow"></a>
+## How it works
+
+1. **Remember a read.** The plugin checks the returned source against the file and records a fingerprint for that session. Another agent's read cannot refresh it.
+2. **Check the draft.** On supported writes, TMF follows tracked dependencies from the proposed file contents. A changed dependency can stop a write even when the file being edited has never changed.
+3. **Ask the agent to review.** The plugin points to the changed source. After rereading it, the agent can revise the code or explicitly [keep the draft](integrations/reflex/openclaw-plugin/README.md#keep-the-draft-after-a-dependency-change-rc9) if it still applies. Rereading alone does not approve the old draft.
+
+The agents need to see the change in the checkout TMF inspects. A change confined to another branch is invisible there until it arrives. Unobserved inputs, dynamic calls, configuration and tools that bypass the hooks can slip through. **An allowed edit still needs tests.** [Coverage and limits](integrations/reflex/openclaw-plugin/README.md#coverage-and-limits)
+
+<a id="validated-so-far"></a>
+## What happened with real agents using the OpenClaw plugin?
+
+In a [controlled study of 60 paired tasks](docs/validation/2026-12-18-reflex.md), **TMF blocked the first stale write in 40 cases. Agents passed all nine checks in 36.** In four cases the agent saw the changed source after a block but still failed a check.
+
+| What changed | First write blocked | Passed with TMF | Passed without TMF |
+| --- | ---: | ---: | ---: |
+| Another agent edited a TypeScript dependency | 10/10 | 10/10 | 0/10 |
+| Direct call to a changed export | 10/10 | 10/10 | 0/10 |
+| Indirect call through a shared interface | 9/10 | 7/10 | 0/10 |
+| Implicit Python behavior | 0/10 | 0/10 | 0/10 |
+| Configuration, rules or resources | 1/10 | 1/10 | 0/10 |
+| Upgrade between published versions | 10/10 | 8/10 | 0/10 |
+| **All pairs** | **40/60** | **36/60** | **0/60** |
+
+**These were known failures, not a random sample.** Every original solution already gave a wrong result after the change. The study used GPT-6.1-Sol and a [specific plugin snapshot](docs/validation/2026-12-18-reflex.md#version-and-audit-scope) in a controlled runner. It did not test a live gateway, Claude Code hooks or MCP. The demo above illustrates the check, not the full study. These numbers don't predict everyday success or false alarms.
+
+In the ten two-agent cases, the caller used four tool operations with TMF and two without it. [See one case and the cost of the extra check](docs/validation/2026-12-18-reflex.md#one-pair-in-detail).
+
+## Tried it on your project?
+
+[Share a case in Discussion #37](https://github.com/kyle641320/true-memory-fragments/discussions/37). You don't need to have used TMF. **What did the agent read, what changed, and how did you catch it?** We'd also like examples where a pause would have wasted time. Leave out private code, transcripts and credentials.
+
+## Release notes
+
+<details>
+<summary>Changes from rc8 to rc17, newest first</summary>
 
 **New in rc17:** When two Python callers share a changed dependency, the OpenClaw plugin can reuse a verified read for the second caller without sharing a keep decision. [Conditions and limits](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc17/docs/releases/0.1.0rc17.md).
 
@@ -43,54 +110,9 @@ That [scripted OpenClaw demo](integrations/reflex/openclaw-plugin/demo.cjs) retr
 
 **Since rc9:** If the dependency only changed a comment, the agent can reread it, call [`tmf_keep`](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc17/integrations/reflex/openclaw-plugin/README.md#keep-the-draft-after-a-dependency-change-rc9) with the notice ID, and submit the same draft. No justification required. The choice does not write files or silence future changes.
 
-<a id="validated-so-far"></a>
-## What happened with real agents using the OpenClaw plugin?
+**Target checks since rc8:** If another agent changes line 50 of a JS/TS file you read in full, the OpenClaw plugin can now pause your edit to line 10 before it reaches disk. Reread the file and decide whether to keep your edit. A verified write advances only your existing fingerprint. [How to upgrade and what is covered](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc17/docs/releases/0.1.0rc17.md).
 
-In **10 controlled TypeScript tasks** a second agent changed a dependency the caller had used. With TMF, all **10/10** callers hit a write block and eventually passed all nine checks. Without TMF, **0/10** passed all nine.
-
-Across **all six categories**, TMF blocked the first stale write in **40/60** pairs. **36/60** passed with TMF and **0/60** without it. TMF missed every implicit Python case and nine of ten configuration cases.
-
-These tasks were selected because the caller's original code already failed after the change. The study used GPT-6.1-Sol with the OpenClaw plugin in a controlled runner. It did not test the Claude Code hooks or MCP server. It does not estimate everyday success rates, false alarms, or performance on a live gateway. [Results, inclusion rules and failures →](docs/validation/2026-12-18-reflex.md)
-
-## Demo
-
-Use Git, Node.js 24 with npm, and Python 3.10+ (tested with 3.12). From a new directory, run
-
-```sh
-git clone https://github.com/kyle641320/true-memory-fragments.git
-cd true-memory-fragments/integrations/reflex/openclaw-plugin
-npm ci --ignore-scripts
-node demo.cjs
-```
-
-The demo feeds two scripted sessions through the actual plugin callbacks in a temporary Git repository. It checks that both blocked writes leave the caller file absent, then verifies the revised file on disk. After dependency installation it runs offline, without a model, API key or gateway.
-
-<a id="install"></a>
-## Choose an integration
-
-| Goal | Start here | What runs |
-| --- | --- | --- |
-| Pause a coding agent before a covered stale write | [OpenClaw plugin](integrations/reflex/openclaw-plugin/README.md) | Source checkout, linked plugin, explicit repository and tool hooks |
-| Configure Python and Java checks for Claude Code | [Reflex hooks](integrations/reflex/README.md) · [Registration check](docs/reflex-doctor.md) | PreToolUse checks with separate setup and coverage |
-| Query code relationships over MCP | [PyPI rc17 and MCP guide](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc17/docs/early-preview.md) | Opt-in retrieval of source-bound claims |
-| See a stale claim drop out of the graph | [Offline graph demo](#graph-demo) | Python only, no model |
-
-Install or upgrade the Python engine (Python 3.10+):
-
-```sh
-python -m pip install --upgrade 'true-memory-fragments==0.1.0rc17'
-```
-
-For Java parsing, use `true-memory-fragments[java]==0.1.0rc17` instead. **The wheel does not enable write interception.** Use the [OpenClaw setup guide](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc17/integrations/reflex/openclaw-plugin/README.md) or register the Claude Code hooks separately. MCP alone provides queries, not write protection.
-
-<a id="flow"></a>
-## How it works
-
-1. **Remember a read.** The plugin checks the returned source against the file and records a fingerprint for that session. Another agent's read cannot refresh it.
-2. **Check the draft.** On supported writes, TMF follows tracked dependencies from the proposed file contents. A changed dependency can stop a write even when the file being edited has never changed.
-3. **Require a new look.** The tool response identifies the changed source. A verified reread can satisfy the read requirement. Resubmitting the same blocked file contents through another edit tool can still be refused.
-
-The agents need to see the change in the checkout TMF inspects. A change confined to another branch is invisible there until it arrives. Unobserved inputs, dynamic calls, configuration and tools that bypass the hooks can slip through. **An allowed edit still needs tests.** [Coverage and limits](integrations/reflex/openclaw-plugin/README.md#coverage-and-limits)
+</details>
 
 ## Graph demo
 
@@ -104,10 +126,6 @@ From the repository root, run `python3 scripts/demo_stale_gate.py`. It creates i
 Paced recording of deterministic output from `de0236a57939`. The demo ends at the reread request. [Terminal recording](recordings/stale-gate.cast)
 
 </details>
-
-## Tried it on your project?
-
-[Share a short example in Discussions](https://github.com/kyle641320/true-memory-fragments/discussions). What did the first agent read, what changed, and did the final edit pass your tests? Missed changes and unnecessary blocks are especially useful. Please keep private code, transcripts and credentials out of public posts.
 
 ## Further reading
 
