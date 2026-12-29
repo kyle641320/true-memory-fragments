@@ -42,7 +42,7 @@ The script checks that neither blocked attempt created `cart.ts`, then verifies 
 | --- | --- | --- |
 | Pause a write when a tracked dependency changes | [OpenClaw plugin](integrations/reflex/openclaw-plugin/README.md) | Source checkout, linked plugin, explicit repository and tool hooks |
 | Configure Python and Java checks for Claude Code | [Reflex hooks](integrations/reflex/README.md) · [Registration check](docs/reflex-doctor.md) | PreToolUse checks with separate setup and coverage |
-| Query code relationships over MCP | [PyPI rc17 and MCP guide](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc17/docs/early-preview.md) | Opt-in retrieval of source-bound claims |
+| Query code relationships over MCP | [Current MCP guide](docs/early-preview.md) · [rc17 release notes](https://github.com/kyle641320/true-memory-fragments/releases/tag/v0.1.0rc17) | Opt-in retrieval of source-bound claims |
 | See a stale claim drop out of the graph | [Offline graph demo](#graph-demo) | Python and Git, no model |
 
 **Installing the Python package alone does not enable write protection.** The OpenClaw plugin and Claude Code hooks require separate setup. MCP on its own answers queries without intercepting writes.
