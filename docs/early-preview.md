@@ -81,9 +81,42 @@ For clients using the common `mcpServers` JSON layout:
 
 Alternatively, use `/absolute/path/to/.venv/bin/tmf` from the isolated install
 with arguments `mcp --repo /absolute/path/to/task-worktree`.
-Client configuration locations differ. Use separately named server entries with
-explicit absolute paths for multiple worktrees; this selects which checkout is
-queried, not a limitation on supporting multiple worktrees.
+Use separately named entries with absolute paths to pin each server to a
+specific checkout, especially if your client does not set a predictable working
+directory.
+
+### Qwen Code: share one read-only entry across worktrees
+
+Tested with Qwen Code 0.33.1 and TMF rc17. If you already use Qwen Code,
+register the installed TMF executable once in user settings (Bash):
+
+```sh
+qwen mcp add tmftest /absolute/path/to/.venv/bin/tmf mcp --repo . --read-only
+```
+
+Replace the executable path with your own. Leave the server's `cwd` unset.
+The literal dot resolves when Qwen starts the stdio server. Passing `"$PWD"`
+instead would save the directory where you registered it.
+
+In each trusted worktree, build the index before first use and start a new
+session from the root:
+
+```sh
+root=$(git rev-parse --show-toplevel) && cd "$root" &&
+  /absolute/path/to/.venv/bin/tmf warm --repo . && qwen
+```
+
+Once indexed, you can just run `qwen` from the root. Starting in a subdirectory
+can make TMF look for `.tmf` there instead. Changing directories in a shell
+does not retarget an already running server.
+
+Check that `tmf_status.repo` and `git rev-parse --show-toplevel` refer to the
+same directory, then check a known function against the working file.
+Two worktrees can share a commit and claim ID but have different file contents.
+A connected server alone proves neither the target nor freshness.
+
+The checks below assume a writable server for `tmf_warm`. With this read-only
+entry, run `tmf warm --repo .` separately at the worktree root instead.
 
 ## A first fresh-to-stale check
 
