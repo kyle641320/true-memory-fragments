@@ -4,8 +4,15 @@ on:
     paths:
       - server.json
       - scripts/verify_registry_launch.py
+      - scripts/verify_registry_latest.py
+      - tests/test_registry_latest.py
       - .github/workflows/publish-mcp.yml
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a new directory version before checking latest
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -16,6 +23,10 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.12'
+      - name: Check release pins and registry verifier
+        run: |
+          python -m unittest discover -s tests -p 'test_registry_latest.py'
+          python scripts/verify_registry_latest.py --manifest-only
       - name: Install validation tools
         run: python -m pip install 'uv==0.8.22' 'mcp==2.2.0' 'jsonschema==4.25.1'
       - name: Check manifest and public package ownership
@@ -34,7 +45,7 @@ jobs:
       - name: Exercise generated uvx command against public PyPI
         run: python scripts/verify_registry_launch.py
   publish:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && inputs.publish
     needs: validate
     runs-on: ubuntu-latest
     permissions:
@@ -51,3 +62,20 @@ jobs:
         run: ./mcp-publisher login github-oidc
       - name: Publish directory metadata
         run: ./mcp-publisher publish server.json
+
+  verify-latest:
+    needs: [validate, publish]
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch' &&
+      needs.validate.result == 'success' &&
+      ((inputs.publish && needs.publish.result == 'success') ||
+       (!inputs.publish && needs.publish.result == 'skipped'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Verify active latest entry and launch pins (GET only)
+        run: python scripts/verify_registry_latest.py

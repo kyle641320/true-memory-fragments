@@ -1,8 +1,4 @@
-# MCP directory publishing preparation
-
-Status: preparation only. TMF has not been published to the official MCP Registry
-or Smithery by this change. This change does not release a package, replace an
-installed service, or enable automatic publication.
+# MCP directory publishing
 
 ## Shared description
 
@@ -13,7 +9,7 @@ impact rather than only the code being edited. MIT-licensed developer preview.
 
 ## Official MCP Registry: PyPI route
 
-Reserved publication target (not a claim of registration):
+Official namespace:
 `io.github.kyle641320/true-memory-fragments`.
 
 The [official package guide](https://modelcontextprotocol.io/registry/package-types)
@@ -34,7 +30,7 @@ Before publishing directory metadata:
    release preflight and installed-wheel compatibility checks.
 2. Inspect the built wheel METADATA and sdist README for the exact marker. Publish
    that verified version through the existing release/PyPI process; verify its
-   description on PyPI. Never point an rc4 listing at rc3.
+   description on PyPI. Do not point a new listing at an older package.
 3. Prepare `server.json` using the current official schema, the matching namespace
    and exact PyPI version. The package name is `true-memory-fragments`, but its
    executable is **`tmf`**. Do not assume a registry client's default binary name
@@ -73,9 +69,14 @@ publish; use isolated fixtures for validation.
 
 ## Registry launch configuration
 
-`server.json` targets the released PyPI package `0.1.0rc4` (directory version
-`0.1.0-rc4`). Runtime arguments end with `--from`; the client then appends
-`true-memory-fragments@0.1.0rc4`, and package arguments start with the executable
+Keep the package and Java extra pinned to the version in `pyproject.toml`.
+For PyPI `0.1.0rc17`, use registry version `0.1.0-release-candidate.17`.
+SemVer sorts `rc17` and even `rc.17` below the existing `rc6` token. Keep
+the full prefix and separate numeric suffix for future release candidates;
+a stable version uses the package version without a suffix.
+
+Runtime arguments end with `--from`; the client then appends
+`true-memory-fragments@0.1.0rc17`, and package arguments start with the executable
 `tmf`. This follows the PyPI conversion order in VS Code's
 `src/vs/platform/mcp/common/mcpManagementService.ts`. Java dependencies are
 requested through an exact-version `--with` requirement.
@@ -83,7 +84,7 @@ requested through an exact-version `--with` requirement.
 The resulting command is:
 
 ```sh
-uvx --with 'true-memory-fragments[java]==0.1.0rc4' --from true-memory-fragments@0.1.0rc4 tmf mcp --repo /absolute/worktree
+uvx --with 'true-memory-fragments[java]==0.1.0rc17' --from true-memory-fragments@0.1.0rc17 tmf mcp --repo /absolute/worktree
 ```
 
 `scripts/verify_registry_launch.py` renders those fields and exercises the real
@@ -91,8 +92,23 @@ public package over MCP stdio in a temporary Git worktree. It does not install
 into or alter an existing user's MCP configuration. Hosts with different
 registry translation behavior can use the explicit command above.
 
-The MCP Registry workflow validates the manifest, public ownership marker and
-launch command on relevant PRs. Manual dispatch from master publishes using
-GitHub OIDC; PRs cannot run the publishing job. The publisher binary is pinned
-and checksum-verified. No dedicated registry token is required. A successful
-workflow still needs a Registry GET receipt before claiming registration.
+## Publish or verify
+
+The MCP Registry workflow validates the manifest, public PyPI ownership
+marker and real stdio launch. A manual run defaults to **verification only**.
+To publish a new directory version, dispatch on `master` with **publish**
+checked. Only that job uses GitHub OIDC and the pinned publisher. Pull
+requests cannot publish.
+
+A separate read-only job checks the official `latest` response for the active
+entry, version, package and launch arguments. It makes up to six GET requests
+ten seconds apart. If the result still differs, inspect the reported version
+and registry status. Rerun verification with **publish unchecked**; do not
+retry an upload just because the registry has not caught up.
+
+Local checks from the repository root (Python 3.11+, standard library only):
+
+```sh
+python scripts/verify_registry_latest.py --manifest-only  # offline
+python scripts/verify_registry_latest.py                  # public GET
+```

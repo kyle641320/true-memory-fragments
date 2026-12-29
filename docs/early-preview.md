@@ -18,11 +18,11 @@ python3 -m venv .venv
 - [PyPI package](https://pypi.org/project/true-memory-fragments/0.1.0rc17/)
 - [Release assets and SHA256 checksums](https://github.com/kyle641320/true-memory-fragments/releases/tag/v0.1.0rc17)
 - [rc17 release notes](releases/0.1.0rc17.md)
-- [rc6 MCP Registry record and live publication status](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.kyle641320%2Ftrue-memory-fragments/versions/0.1.0-rc6)
+- [MCP Registry: current latest entry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.kyle641320%2Ftrue-memory-fragments/versions/latest)
 
-The explicit commands here use Python package `0.1.0rc17`. The separately
-published MCP Registry entry and `server.json` still pin `0.1.0rc6`.
-Use the explicit package version below to run rc17 over stdio.
+The rc17 directory version is `0.1.0-release-candidate.17`. Its PyPI package
+and Java extra both use `0.1.0rc17`. The live latest link can advance
+independently of this guide.
 
 **This installs the engine, not the Claude Code reflex.** A warmed index and MCP
 connection do not register `PreToolUse`; without that separate hook the agent
