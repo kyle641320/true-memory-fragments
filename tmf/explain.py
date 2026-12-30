@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import asdict
 
 from .freshness import Freshness, check_freshness
@@ -85,7 +86,8 @@ def explain_claim(repo: GitRepo, claim: Claim, *, store: Store | None = None) ->
     provenance = _provenance_items(claim)
     confidence = 0.0 if _is_unverified_foreign(claim) else float(claim.confidence)
     raw_confidence = model_candidate.get("raw_confidence")
-    graph = _graph_with_fresh_edges(repo, claim, store=store)
+    graph_store = store if store is not None else Store(repo.root)
+    graph = _graph_for_explanation(repo, claim, graph_store)
     unverified_foreign = _is_unverified_foreign(claim)
     view_claim = UNVERIFIED_FOREIGN_CLAIM_PLACEHOLDER if unverified_foreign else claim.claim
     explained = {
@@ -119,9 +121,124 @@ def explain_claim(repo: GitRepo, claim: Claim, *, store: Store | None = None) ->
         "graph_coverage": "complete" if store is None and warm_is_complete(repo.root) else "partial",
         "warnings": _warnings(fresh=freshness.fresh, trust=trust, claim=claim),
     }
+    java_method = claim.body.get("language") == "java" and claim.body.get("node_kind") in {"method", "constructor"}
+    if not unverified_foreign and (claim.scope == "function" or java_method):
+        status = _check_direct_reads(repo, claim, graph, graph_store)
+        if status:
+            explained["direct_reads_status"] = status
+            if status != "fresh" and explained["action_hint"] == "can_use_with_source_anchor_for_precision":
+                explained["action_hint"] = "recheck_direct_reads_in_source"
     if unverified_foreign:
         explained["raw_foreign_claim_untrusted_data"] = claim.claim
     return explained
+
+
+_DIRECT_READ_LIMIT = 128
+
+
+def _direct_read_edges(repo: GitRepo, claim: Claim, graph: dict, store: Store) -> bool:
+    """Merge bounded indexed reads into a copy. Return whether there are gaps.
+
+    Calls cannot consume the read budget. A stale edge is a warning about the
+    indexed relationship, never proof that the reader still uses this target.
+    """
+    rows = [dict(row) for row in graph.get("reads", []) if isinstance(row, dict)]
+    by_id = {row["target_id"]: row for row in rows if isinstance(row.get("target_id"), str)}
+    for row in rows:
+        row["edge_status"] = "unverified"
+    ids = store.index.edge_ids(claim.id, {"reads"}, _DIRECT_READ_LIMIT + 1)
+    gap = ids is None or len(ids) > _DIRECT_READ_LIMIT
+    for edge_id in (ids or [])[:_DIRECT_READ_LIMIT]:
+        edge = store.get_claim(edge_id)
+        if (edge is None or _is_unverified_foreign(edge) or edge.body.get("edge_kind") != "reads"
+                or edge.body.get("reader_id") != claim.id):
+            gap = True
+            continue
+        body = edge.body
+        key = body.get("declaration_id")
+        if not isinstance(key, str):
+            gap = True
+            continue
+        if key not in by_id:
+            by_id[key] = {"target_id": key, "target_qualname": body.get("declaration_qualname"),
+                          "target_path": body.get("declaration_path"), "anchor": body.get("declaration_anchor"),
+                          "evidence": edge.evidence, "resolution": body.get("resolution")}
+            rows.append(by_id[key])
+        item = by_id[key]
+        if (len(edge.bindings) < 2 or not all(b.fn_hash for b in edge.bindings)
+                or body.get("declaration_path") != item.get("target_path")
+                or body.get("declaration_qualname") != item.get("target_qualname")):
+            item["edge_status"] = "unverified"
+        elif not check_freshness(repo, edge).fresh:
+            item["edge_status"] = "stale"
+        elif body.get("resolution") == "from_import_direct_top_level_declaration" and (
+            not claim.bindings or repo.blob_sha(claim.bindings[0].path) != claim.bindings[0].file_blob
+        ):
+            # Module imports are outside the function hash. Don't attest an
+            # old import mapping after the importing file has been edited.
+            item["edge_status"] = "unverified"
+        else:
+            item.pop("edge_status", None)
+    graph["reads"] = rows
+    return gap
+
+
+def _read_target(repo: GitRepo, store: Store, key: str) -> tuple[Claim | None, str]:
+    """No graph traversal. A missing or untrusted binding is not a fresh declaration."""
+    try:
+        target = store.get_claim(key)
+        if (target is None or target.id != key or target.scope != "declaration"
+                or not target.bindings or not target.bindings[0].fn_hash
+                or _is_unverified_foreign(target)):
+            return None, "unverified"
+        return target, "fresh" if check_freshness(repo, target).fresh else "stale"
+    except (OSError, ValueError, KeyError, TypeError):
+        # The declared target may have disappeared or be unreadable since indexing.
+        return None, "unverified"
+
+
+def _check_direct_reads(repo: GitRepo, claim: Claim, graph: dict, store: Store) -> str | None:
+    """Annotate a view, not the stored graph. Never infer behavioral impact."""
+    gap = _direct_read_edges(repo, claim, graph, store)
+    # Unresolved loads also include ordinary function imports and shadowed
+    # parameters. Do not turn them into new declaration warnings.
+    unresolved = any(
+        isinstance(row, dict) and row.get("reason") == "name_not_tracked_declaration"
+        for row in graph.get("reads_unresolved", [])
+    )
+    checked: dict[str, tuple[Claim | None, str]] = {}
+    annotated = graph["reads"]
+    for item in annotated:
+        key = item.get("target_id")
+        item["target_status"] = "unverified"
+        # IDs in the stored graph are data, not paths for Store.get_claim.
+        if isinstance(key, str) and re.fullmatch(r"claim_(?:decl|java)_[0-9a-f]{16}", key):
+            if key not in checked and len(checked) < _DIRECT_READ_LIMIT:
+                checked[key] = _read_target(repo, store, key)
+            target, status = checked.get(key, (None, "unverified"))
+            if (target is not None and target.body.get("qualname") == item.get("target_qualname")
+                    and target.bindings[0].path == item.get("target_path")):
+                item["target_status"] = status
+                # Imported declarations can have a path-only preview on the function.
+                anchors = target.body.get("anchors", [])
+                if anchors and not (item.get("anchor") or {}).get("line_start"):
+                    item["anchor"] = anchors[0]
+        if item.get("anchor"):
+            item["anchor_basis"] = "indexed"
+    if not annotated:
+        return "unverified" if unresolved else None
+
+    # The read-only preview shows five rows. Don't hide a stale binding at the end.
+    # Refreshing a declaration alone need not refresh the reader's old edge.
+    priority = {"stale": 0, "unverified": 1, "fresh": 2}
+
+    def rank(item: dict) -> int:
+        return min(priority[item["target_status"]], priority.get(item.get("edge_status", "fresh"), 1))
+
+    annotated.sort(key=rank)
+    if rank(annotated[0]) == 0:
+        return "stale"
+    return "unverified" if gap or unresolved or rank(annotated[0]) == 1 else "fresh"
 
 
 def _warnings(*, fresh: bool, trust: dict[str, str], claim: Claim) -> list[str]:
@@ -139,12 +256,11 @@ def _warnings(*, fresh: bool, trust: dict[str, str], claim: Claim) -> list[str]:
     return warnings
 
 
-def _graph_with_fresh_edges(repo: GitRepo, claim: Claim, *, store: Store | None = None) -> dict:
+def _graph_for_explanation(repo: GitRepo, claim: Claim, store: Store) -> dict:
     graph = dict(claim.body.get("graph", {}))
     if claim.scope not in {"function", "declaration"}:
         return graph
-    store = store if store is not None else Store(repo.root)
-    relation_kinds = {"calls", "reads"}
+    relation_kinds = {"calls"} if claim.scope == "function" else {"reads"}
     edge_ids = store.index.edge_ids(claim.id, relation_kinds, 128)
     if edge_ids is None:
         graph["gaps"] = ["endpoint_edge_index_missing"]
@@ -154,10 +270,8 @@ def _graph_with_fresh_edges(repo: GitRepo, claim: Claim, *, store: Store | None 
     if claim.scope == "function":
         callees = list(graph.get("callees", []))
         callers = list(graph.get("callers", []))
-        reads = list(graph.get("reads", []))
         seen_callees = {item.get("target_id") for item in callees if isinstance(item, dict)}
         seen_callers = {item.get("source_id") for item in callers if isinstance(item, dict)}
-        seen_reads = {item.get("target_id") for item in reads if isinstance(item, dict)}
         for edge_id in edge_ids:
             edge = store.get_claim(edge_id)
             if edge is None or not freshness_cache.check(edge).fresh:
@@ -169,13 +283,9 @@ def _graph_with_fresh_edges(repo: GitRepo, claim: Claim, *, store: Store | None 
                 if edge.body.get("callee_id") == claim.id and edge.body.get("caller_id") not in seen_callers:
                     callers.append({"source_id": edge.body.get("caller_id"), "source_qualname": edge.bindings[0].qualname if edge.bindings else None, "source_path": edge.body.get("caller_path"), "evidence": edge.evidence, "resolution": edge.body.get("resolution")})
                     seen_callers.add(edge.body.get("caller_id"))
-            elif edge.body.get("edge_kind") == "reads" and edge.body.get("reader_id") == claim.id and edge.body.get("declaration_id") not in seen_reads:
-                reads.append({"target_id": edge.body.get("declaration_id"), "target_qualname": edge.body.get("declaration_qualname"), "target_path": edge.body.get("declaration_path"), "evidence": edge.evidence, "resolution": edge.body.get("resolution")})
-                seen_reads.add(edge.body.get("declaration_id"))
         graph["callees"] = callees
         graph["callers"] = callers
         graph["unresolved_calls"] = list(graph.get("unresolved_calls", []))
-        graph["reads"] = reads
         graph["reads_unresolved"] = list(graph.get("reads_unresolved", []))
         return graph
     read_by = list(graph.get("read_by", []))
@@ -228,6 +338,7 @@ def thin_view(explained: dict) -> dict:
         "confidence_cap_applied": explained["confidence_cap_applied"],
         "anchors": explained["anchors"],
         "action_hint": explained["action_hint"],
+        **({"direct_reads_status": explained["direct_reads_status"]} if "direct_reads_status" in explained else {}),
         "belief_provenance_refs": provenance_refs,
         "freshness_binding_refs": binding_refs,
         "callees": explained.get("graph", {}).get("callees", []),
@@ -280,6 +391,15 @@ def render_reviewer_text(explained: dict) -> str:
     else:
         lines.append("belief_provenance: none")
     graph = explained.get("graph", {})
+    if explained.get("direct_reads_status") in {"stale", "unverified"}:
+        lines.append("direct_reads_status: " + explained["direct_reads_status"])
+        for item in graph.get("reads", [])[:5]:
+            if item.get("target_status") == "fresh" and not item.get("edge_status"):
+                continue
+            start = (item.get("anchor") or {}).get("line_start")
+            location = str(item.get("target_path")) + (f":{start}" if start else "")
+            lines.append(f"  - {item.get('target_qualname')} at {location} (indexed)"
+                         f" target={item['target_status']} edge={item.get('edge_status', 'fresh')}")
     if graph.get("callees") or graph.get("callers") or graph.get("unresolved_calls"):
         lines.append("graph:")
         if graph.get("callees"):

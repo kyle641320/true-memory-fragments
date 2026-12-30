@@ -128,6 +128,41 @@ provides reading suggestions; read the current source before refreshing with
 `tmf_warm` and checking again. Keep this demonstration out of your production
 working tree.
 
+### A function can be fresh while a declaration it reads is stale
+
+In the development version after rc17, try the
+[smolagents example reported by MURAD135](https://github.com/huggingface/smolagents/discussions/3641#discussioncomment-20894430):
+
+```python
+MS_PER_SECOND = 1000
+
+def as_seconds(ms):
+    return ms / MS_PER_SECOND
+```
+
+Index this file, save the function claim ID, change only `1000` to `2000`,
+and call `tmf_explain` again **before** refreshing. The function's own
+`fresh` is still true, but `as_seconds(500)` now returns 0.25 rather than 0.5.
+The new response names `MS_PER_SECOND` under `reads`, with
+`target_status: stale`, `direct_reads_status: stale` on the function and
+`action_hint: recheck_direct_reads_in_source`. Cached responses do not update.
+
+- `direct_reads_status` summarizes stored direct declaration reads only.
+  Stale evidence takes precedence over `unverified` (e.g. a missing target
+  record). A fresh target alone does not clear a stale read relationship:
+  check `edge_status` if only one file was refreshed. An edited Python
+  importing file can leave a previously recorded `from` import unverified
+  even if the function text still matches. The function's own stale or
+  low-trust hint takes precedence.
+- A compact context may include only the warning status and a claim ID.
+  Expand it with `tmf_explain` (use `full=true` for the full `graph.reads`).
+  Line numbers are from indexing; locate the name in current source.
+- A missing status is not confirmation of safety. This check is bounded
+  (up to 128 distinct declaration targets per function, including recorded
+  field reads on Java methods and constructors). It does not follow callees
+  or prove that runtime behavior is unchanged. Assess the effect of a change
+  in source and tests. This is not a write guard.
+
 ## Agent protocol
 
 1. Call `tmf_status`; confirm `repo` equals the current task worktree. Stop using

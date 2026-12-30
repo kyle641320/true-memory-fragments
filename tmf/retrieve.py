@@ -73,6 +73,8 @@ def pack_context_claims(payload: dict[str, Any], budget: int, *,
         stub = {"stub": True, "claim_id": row.get("id"), "scope": row.get("scope"),
                 "qualname": row.get("qualname"), "anchor": (row.get("anchors") or [None])[0],
                 "expand": "tmf_explain"}
+        if row.get("direct_reads_status") in {"stale", "unverified"}:
+            stub["direct_reads_status"] = row["direct_reads_status"]
         separator = 2 if packed else 0  # JSON list separator: ", "
         full_cost, stub_cost = size(row) + separator, size(stub) + separator
         if min(full_cost, stub_cost) > remaining:
@@ -111,6 +113,21 @@ def pack_context_claims(payload: dict[str, Any], budget: int, *,
         for row in claims[priority:]:
             if not add(row, prefer_full=True):
                 break
+    # Use only spare characters after reserving ranked locators and relations.
+    # A single flagged read is enough to locate the next source check.
+    for i, entry in enumerate(packed):
+        if not entry.get("stub") or "direct_reads_status" not in entry:
+            continue
+        row = claims[i]
+        reads = row.get("reads", [])
+        if not reads or (reads[0].get("target_status") == "fresh" and not reads[0].get("edge_status")):
+            continue
+        preview = {**entry, "action_hint": row.get("action_hint"), "reads": reads[:1],
+                   "reads_count": row.get("reads_count", len(reads))}
+        extra = size(preview) - size(entry)
+        if extra <= remaining:
+            packed[i] = preview
+            remaining -= extra
     return compact_context(out, budget)
 
 
