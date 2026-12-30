@@ -43,10 +43,10 @@ A  CONFIRMED    写入回执与磁盘内容一致
 **只安装 Python 包不会开启写前保护。** 如需安装或升级 Python 引擎：
 
 ```sh
-python -m pip install --upgrade 'true-memory-fragments==0.1.0rc17'
+python -m pip install --upgrade 'true-memory-fragments==0.1.0rc18'
 ```
 
-解析 Java 时，把包名和版本换成 `true-memory-fragments[java]==0.1.0rc17`。[PyPI 发行包](https://pypi.org/project/true-memory-fragments/0.1.0rc17/) · [版本说明](docs/releases/0.1.0rc17.md)
+解析 Java 时，把包名和版本换成 `true-memory-fragments[java]==0.1.0rc18`。[PyPI 发行包](https://pypi.org/project/true-memory-fragments/0.1.0rc18/) · [版本说明](docs/releases/0.1.0rc18.md)
 
 ## 写入前发生了什么？
 
@@ -83,7 +83,9 @@ TMF 只能看到当前工作区里的变化。其他分支尚未同步的改动�
 ## 版本说明
 
 <details>
-<summary>从 rc17 回看 rc8：功能变化、启用条件与回退</summary>
+<summary>从 rc18 回看 rc8：功能变化、启用条件与回退</summary>
+
+**rc18：函数没变，它读取的常量却可能变了。** 重新查询时，TMF 会单独提示已记录的直接声明是否过期、哪些还没核实。影响由 Agent 判断。[示例与边界](docs/releases/0.1.0rc18.md)
 
 **rc17：可以复用重读记录，不能共用保留原稿的决定。** 同一会话修改两个 Python 调用方时，若已核实共同依赖的最新代码，符合条件的第二个文件不再要求重复读取。两份草稿若都已被拦，仍需分别处理。[适用范围](docs/releases/0.1.0rc17.md)
 
@@ -97,13 +99,13 @@ TMF 只能看到当前工作区里的变化。其他分支尚未同步的改动�
 
 **rc12：以本人读到的版本为准。** 在已预热的 active 仓库，完整读过的 Python 文件即使只改注释，写回前也会提醒；同一会话重启后仍可核对完整读取指纹。JS/TS 仍引用已移走的本地依赖时提示路径缺失，不猜重命名。检索结果会提示索引行号可能已过期。
 
-**rc11：按仓库开启新检查。** 通过插件目录安装后默认使用兼容模式（prepare）。预热并开启 active 后，Python 第一次提交和只删参数的修改也能检查已读依赖，JS/TS 可跟踪本地 JSON。扫描达到上限时单独提示未核实项，不把它们当作已变化。长会话还需注意[容量限制](integrations/reflex/openclaw-plugin/README.md#coverage-and-limits)：4,096 是同时在途的调用数，已用编号的摘要仍会累积，超过阈值后依赖 Node SQLite 临时存储。详见[安装与回退](docs/releases/0.1.0rc17.md)。
+**rc11：按仓库开启新检查。** 通过插件目录安装后默认使用兼容模式（prepare）。预热并开启 active 后，Python 第一次提交和只删参数的修改也能检查已读依赖，JS/TS 可跟踪本地 JSON。扫描达到上限时单独提示未核实项，不把它们当作已变化。长会话还需注意[容量限制](integrations/reflex/openclaw-plugin/README.md#coverage-and-limits)：4,096 是同时在途的调用数，已用编号的摘要仍会累积，超过阈值后依赖 Node SQLite 临时存储。详见[安装与回退](docs/releases/0.1.0rc18.md)。
 
-**从 rc10 起：重启后仍能发现未完成的修改。** 重读变化的依赖，不等于目标文件已经写完。若 OpenClaw 中途重启，同一会话再次提交该目标时，只要依据仍有差异，就会重新提醒。升级或回退前请先完成手头的写入，详见[版本说明](docs/releases/0.1.0rc17.md)。
+**从 rc10 起：重启后仍能发现未完成的修改。** 重读变化的依赖，不等于目标文件已经写完。若 OpenClaw 中途重启，同一会话再次提交该目标时，只要依据仍有差异，就会重新提醒。升级或回退前请先完成手头的写入，详见[版本说明](docs/releases/0.1.0rc18.md)。
 
 **从 rc9 起支持保留原稿**：若依赖只改了注释，Agent 重读后认为无需修改，可调用 [`tmf_keep`](integrations/reflex/openclaw-plugin/README.md#keep-the-draft-after-a-dependency-change-rc9)，只传提醒里的 `notice` 编号，然后原样提交。不要求理由。信号本身不写文件，写入成功并核实后才更新提交凭证。再次变化会重新提醒。
 
-**从 rc8 起支持目标文件检查。** 你完整读过一份 JS/TS 文件后，另一位 Agent 改了第 50 行。现在即使你只改第 10 行，OpenClaw 插件也会在写入前提醒。若只是目标文件变了，重读后仍可原样提交适用的修改。确认写入成功后，只更新你已有的依据。插件随 Git 源码和 PyPI 源码包提供，单独升级 Python wheel 不会替换插件。[升级说明和适用范围](docs/releases/0.1.0rc17.md)
+**从 rc8 起支持目标文件检查。** 你完整读过一份 JS/TS 文件后，另一位 Agent 改了第 50 行。现在即使你只改第 10 行，OpenClaw 插件也会在写入前提醒。若只是目标文件变了，重读后仍可原样提交适用的修改。确认写入成功后，只更新你已有的依据。插件随 Git 源码和 PyPI 源码包提供，单独升级 Python wheel 不会替换插件。[升级说明和适用范围](docs/releases/0.1.0rc18.md)
 
 </details>
 

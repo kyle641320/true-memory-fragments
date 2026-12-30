@@ -1,4 +1,4 @@
-# Staging source-v1 and JSON observations (rc17)
+# Staging source-v1 and JSON observations (rc18)
 
 This is a **rollback floor** for the OpenClaw reflex plugin, not a general
 index migration. Install one complete checkout at a time via the plugin
@@ -16,7 +16,7 @@ or older can lose same-directory resolution even though the `source-v1`
 record format did not change. Old manifests may reject both settings.
 A format-only check cannot certify equivalent coverage. Quiesce writers,
 finish pending retries and run the [script and pagination rehearsal](README.md#direct-python-scripts-and-short-read-receipts-rc16)
-before relying on a different installation. Both rc17 builds below support these options.
+before relying on a different installation. Both rc18 builds below support these options.
 
 **Since rc13:** stock rc12 (including its prepare-only parent)
 does not resolve directly imported dictionary observations. Use this
@@ -27,14 +27,14 @@ continues checking existing bindings. In the checks below, `to-prepare`
 and `to-active` assume equally capable builds; they do not certify an older
 binary or an in-flight tool call.
 
-The published rc17 source archive and Git tag are the **opt-in** build.
+The published rc18 source archive and Git tag are the **opt-in** build.
 The **prepare-only** checkout is the first parent of the tag, with the same
 implementation and a fixed ceiling. To stage both from a Git checkout with
 the tag and its parent available:
 
-    git worktree add --detach ../tmf-rc17-prepare 'v0.1.0rc17^'
-    git worktree add --detach ../tmf-rc17-opt-in v0.1.0rc17
-    git diff --name-only 'v0.1.0rc17^' v0.1.0rc17
+    git worktree add --detach ../tmf-rc18-prepare 'v0.1.0rc18^'
+    git worktree add --detach ../tmf-rc18-opt-in v0.1.0rc18
+    git diff --name-only 'v0.1.0rc18^' v0.1.0rc18
 
 The diff must list only `integrations/reflex/openclaw-plugin/rollout.ts`.
 Install dependencies separately in both plugin directories. Use the
@@ -71,7 +71,7 @@ capacity by reading the same state directory. Unsupported dynamic
 dispatch, missing evidence and changes outside the tool hooks remain outside
 the guarantee. Neither build adds general filesystem locking.
 
-Before considering a downgrade to stock rc11, use the **rc17** checker:
+Before considering a downgrade to stock rc11, use the **rc18** checker:
 
     node switch-check.cjs to-rc11 /physical/repo/.tmf
 

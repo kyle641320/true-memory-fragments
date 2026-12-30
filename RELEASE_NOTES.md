@@ -1,5 +1,9 @@
 # True Memory Fragments release notes
 
+## Python 0.1.0rc18 · 2026-12-31
+
+Report stale or unverified direct declaration reads separately from the function's own freshness in MCP and CLI views. [Example, scope and upgrade](docs/releases/0.1.0rc18.md).
+
 ## Python 0.1.0rc17 · 2026-12-28
 
 Reuse verified Python dependency reads across eligible OpenClaw callers. Keep decisions remain target-specific. [Scope and upgrade](docs/releases/0.1.0rc17.md).

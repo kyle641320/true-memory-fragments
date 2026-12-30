@@ -70,13 +70,13 @@ publish; use isolated fixtures for validation.
 ## Registry launch configuration
 
 Keep the package and Java extra pinned to the version in `pyproject.toml`.
-For PyPI `0.1.0rc17`, use registry version `0.1.0-release-candidate.17`.
+For PyPI `0.1.0rc18`, use registry version `0.1.0-release-candidate.18`.
 SemVer sorts `rc17` and even `rc.17` below the existing `rc6` token. Keep
 the full prefix and separate numeric suffix for future release candidates;
 a stable version uses the package version without a suffix.
 
 Runtime arguments end with `--from`; the client then appends
-`true-memory-fragments@0.1.0rc17`, and package arguments start with the executable
+`true-memory-fragments@0.1.0rc18`, and package arguments start with the executable
 `tmf`. This follows the PyPI conversion order in VS Code's
 `src/vs/platform/mcp/common/mcpManagementService.ts`. Java dependencies are
 requested through an exact-version `--with` requirement.
@@ -84,7 +84,7 @@ requested through an exact-version `--with` requirement.
 The resulting command is:
 
 ```sh
-uvx --with 'true-memory-fragments[java]==0.1.0rc17' --from true-memory-fragments@0.1.0rc17 tmf mcp --repo /absolute/worktree
+uvx --with 'true-memory-fragments[java]==0.1.0rc18' --from true-memory-fragments@0.1.0rc18 tmf mcp --repo /absolute/worktree
 ```
 
 `scripts/verify_registry_launch.py` renders those fields and exercises the real

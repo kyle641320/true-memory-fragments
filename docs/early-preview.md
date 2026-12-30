@@ -1,27 +1,27 @@
-# Early developer preview: rc17 and MCP stdio
+# Early developer preview: rc18 and MCP stdio
 
 TMF helps coding agents detect outdated source context and retain traceable
 code-chain understanding, so edits consider related callers and dependencies.
 
 For write interception during multi-agent work, use the [OpenClaw plugin from Git](../integrations/reflex/openclaw-plugin/README.md). This page covers the separately published Python package and MCP retrieval.
 
-## Install the rc17 preview
+## Install the rc18 preview
 
 Python 3.10+ and Git are required. Install the package in an isolated
 environment (POSIX shell):
 
 ```sh
 python3 -m venv .venv
-.venv/bin/python -m pip install 'true-memory-fragments[java]==0.1.0rc17'
+.venv/bin/python -m pip install 'true-memory-fragments[java]==0.1.0rc18'
 ```
 
-- [PyPI package](https://pypi.org/project/true-memory-fragments/0.1.0rc17/)
-- [Release assets and SHA256 checksums](https://github.com/kyle641320/true-memory-fragments/releases/tag/v0.1.0rc17)
-- [rc17 release notes](releases/0.1.0rc17.md)
+- [PyPI package](https://pypi.org/project/true-memory-fragments/0.1.0rc18/)
+- [Release assets and SHA256 checksums](https://github.com/kyle641320/true-memory-fragments/releases/tag/v0.1.0rc18)
+- [rc18 release notes](releases/0.1.0rc18.md)
 - [MCP Registry: current latest entry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.kyle641320%2Ftrue-memory-fragments/versions/latest)
 
-The rc17 directory version is `0.1.0-release-candidate.17`. Its PyPI package
-and Java extra both use `0.1.0rc17`. The live latest link can advance
+The rc18 directory version is `0.1.0-release-candidate.18`. Its PyPI package
+and Java extra both use `0.1.0rc18`. The live latest link can advance
 independently of this guide.
 
 **This installs the engine, not the Claude Code reflex.** A warmed index and MCP
@@ -32,7 +32,7 @@ Run it after installation and after changing hook configuration; a successful st
 host fired the hook.
 
 For an existing reflex deployment, update the **whole** `integrations/reflex`
-directory from the rc17 source distribution or tag, including the hook, shared
+directory from the rc18 source distribution or tag, including the hook, shared
 claim selector and local-warm scripts. The engine-only wheel cannot update an
 old hook copy. Install the `[java]` extra in that hook's interpreter. Run a normal
 `tmf warm --repo /absolute/path/to/task-worktree` after upgrading: Java derivation
@@ -62,7 +62,7 @@ MCP routing or write protection. Query a known symbol separately.
 With [uv](https://docs.astral.sh/uv/) installed, start the server directly:
 
 ```sh
-uvx --from 'true-memory-fragments[java]==0.1.0rc17' tmf mcp --repo /absolute/path/to/task-worktree
+uvx --from 'true-memory-fragments[java]==0.1.0rc18' tmf mcp --repo /absolute/path/to/task-worktree
 ```
 
 For clients using the common `mcpServers` JSON layout:
@@ -72,7 +72,7 @@ For clients using the common `mcpServers` JSON layout:
   "mcpServers": {
     "tmf-task": {
       "command": "uvx",
-      "args": ["--from", "true-memory-fragments[java]==0.1.0rc17", "tmf", "mcp", "--repo", "/absolute/path/to/task-worktree"],
+      "args": ["--from", "true-memory-fragments[java]==0.1.0rc18", "tmf", "mcp", "--repo", "/absolute/path/to/task-worktree"],
       "env": {"TMF_MODEL_COMMAND": ""}
     }
   }
@@ -130,7 +130,7 @@ working tree.
 
 ### A function can be fresh while a declaration it reads is stale
 
-In the development version after rc17, try the
+In rc18, try the
 [smolagents example reported by MURAD135](https://github.com/huggingface/smolagents/discussions/3641#discussioncomment-20894430):
 
 ```python

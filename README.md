@@ -42,7 +42,7 @@ The script checks that neither blocked attempt created `cart.ts`, then verifies 
 | --- | --- | --- |
 | Pause a write when a tracked dependency changes | [OpenClaw plugin](integrations/reflex/openclaw-plugin/README.md) | Source checkout, linked plugin, explicit repository and tool hooks |
 | Configure Python and Java checks for Claude Code | [Reflex hooks](integrations/reflex/README.md) · [Registration check](docs/reflex-doctor.md) | PreToolUse checks with separate setup and coverage |
-| Query code relationships over MCP | [Current MCP guide](docs/early-preview.md) · [rc17 release notes](https://github.com/kyle641320/true-memory-fragments/releases/tag/v0.1.0rc17) | Opt-in retrieval of source-bound claims |
+| Query code relationships over MCP | [Current MCP guide](docs/early-preview.md) · [rc18 release notes](https://github.com/kyle641320/true-memory-fragments/releases/tag/v0.1.0rc18) | Opt-in retrieval of source-bound claims |
 | See a stale claim drop out of the graph | [Offline graph demo](#graph-demo) | Python and Git, no model |
 
 **Installing the Python package alone does not enable write protection.** The OpenClaw plugin and Claude Code hooks require separate setup. MCP on its own answers queries without intercepting writes.
@@ -50,10 +50,10 @@ The script checks that neither blocked attempt created `cart.ts`, then verifies 
 To install or upgrade the Python engine (Python 3.10+):
 
 ```sh
-python -m pip install --upgrade 'true-memory-fragments==0.1.0rc17'
+python -m pip install --upgrade 'true-memory-fragments==0.1.0rc18'
 ```
 
-For Java parsing, use `true-memory-fragments[java]==0.1.0rc17` instead.
+For Java parsing, use `true-memory-fragments[java]==0.1.0rc18` instead.
 
 <a id="flow"></a>
 ## How it works
@@ -90,27 +90,29 @@ In the ten two-agent cases, the caller used four tool operations with TMF and tw
 ## Release notes
 
 <details>
-<summary>Changes from rc8 to rc17, newest first</summary>
+<summary>Changes from rc8 to rc18, newest first</summary>
 
-**New in rc17:** When two Python callers share a changed dependency, the OpenClaw plugin can reuse a verified read for the second caller without sharing a keep decision. [Conditions and limits](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc17/docs/releases/0.1.0rc17.md).
+**New in rc18:** A function can be fresh while a constant it reads has changed. Query again to see which declaration to check. [Example and limits](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc18/docs/releases/0.1.0rc18.md).
 
-**Since rc16:** Under tight budgets, `tmf_context` prioritizes the first two ranked locations before expanding details. OpenClaw can check supported sibling calls in explicitly listed Python scripts and shorten reads for hosts that clip receipts. Both plugin options are off by default. [Usage and limits](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc17/docs/releases/0.1.0rc16.md).
+**Since rc17:** When two Python callers share a changed dependency, the OpenClaw plugin can reuse a verified read for the second caller without sharing a keep decision. [Conditions and limits](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc17/docs/releases/0.1.0rc17.md).
+
+**Since rc16:** Under tight budgets, `tmf_context` prioritizes the first two ranked locations before expanding details. OpenClaw can check supported sibling calls in explicitly listed Python scripts and shorten reads for hosts that clip receipts. Both plugin options are off by default. [Usage and limits](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc18/docs/releases/0.1.0rc16.md).
 
 **Since rc15:** Python indexing shares a function lookup table per source snapshot. Use `tmf warm --repo . --require-path src/api.py` to fail if a required file is not indexed at its current version. Without that option, inspect `coverage` and `failed_files` even after exit 0.
 
 **Since rc14:** The read-only MCP locator reuses scope hashes within a request. Checking many claims from one changed Python file no longer requires parsing it for every claim. This does not refresh the index.
 
-**Since rc13:** The OpenClaw plugin can verify complete lines in native automatically paged reads. In warmed active repositories it also tracks supported lookups on directly imported Python dictionary literals. [Check downgrade compatibility](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc17/integrations/reflex/openclaw-plugin/SWITCH.md) before reverting.
+**Since rc13:** The OpenClaw plugin can verify complete lines in native automatically paged reads. In warmed active repositories it also tracks supported lookups on directly imported Python dictionary literals. [Check downgrade compatibility](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc18/integrations/reflex/openclaw-plugin/SWITCH.md) before reverting.
 
 **Since rc12:** Verified whole-file Python reads can protect the reader’s own writes and survive restarts in active mode. A previously read local import that disappears can trigger a missing-path notice. Changed-file search results distinguish indexed line ranges from current positions.
 
-**Since rc11:** The [OpenClaw directory install](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc17/integrations/reflex/openclaw-plugin/README.md) starts in **prepare** mode. Opt in per warmed repository to track Python source (including comments) and local JSON inputs. The Python checker prioritizes verified reads and distinguishes a scan limit from a detected change. See [rollout and rollback](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc17/docs/releases/0.1.0rc17.md).
+**Since rc11:** The [OpenClaw directory install](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc18/integrations/reflex/openclaw-plugin/README.md) starts in **prepare** mode. Opt in per warmed repository to track Python source (including comments) and local JSON inputs. The Python checker prioritizes verified reads and distinguishes a scan limit from a detected change. See [rollout and rollback](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc18/docs/releases/0.1.0rc18.md).
 
-**Since rc10:** If OpenClaw restarts after you reread a changed dependency but before a confirmed write, retrying the unfinished target can prompt again. A read is not a completed change. [Upgrade and rollback limits](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc17/docs/releases/0.1.0rc17.md).
+**Since rc10:** If OpenClaw restarts after you reread a changed dependency but before a confirmed write, retrying the unfinished target can prompt again. A read is not a completed change. [Upgrade and rollback limits](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc18/docs/releases/0.1.0rc18.md).
 
-**Since rc9:** If the dependency only changed a comment, the agent can reread it, call [`tmf_keep`](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc17/integrations/reflex/openclaw-plugin/README.md#keep-the-draft-after-a-dependency-change-rc9) with the notice ID, and submit the same draft. No justification required. The choice does not write files or silence future changes.
+**Since rc9:** If the dependency only changed a comment, the agent can reread it, call [`tmf_keep`](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc18/integrations/reflex/openclaw-plugin/README.md#keep-the-draft-after-a-dependency-change-rc9) with the notice ID, and submit the same draft. No justification required. The choice does not write files or silence future changes.
 
-**Target checks since rc8:** If another agent changes line 50 of a JS/TS file you read in full, the OpenClaw plugin can now pause your edit to line 10 before it reaches disk. Reread the file and decide whether to keep your edit. A verified write advances only your existing fingerprint. [How to upgrade and what is covered](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc17/docs/releases/0.1.0rc17.md).
+**Target checks since rc8:** If another agent changes line 50 of a JS/TS file you read in full, the OpenClaw plugin can now pause your edit to line 10 before it reaches disk. Reread the file and decide whether to keep your edit. A verified write advances only your existing fingerprint. [How to upgrade and what is covered](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc18/docs/releases/0.1.0rc18.md).
 
 </details>
 
@@ -131,4 +133,4 @@ Paced recording of deterministic output from `de0236a57939`. The demo ends at th
 
 - [Evidence by experiment](docs/AGENT_RUNTIME_VALUE_STATUS.md) · [Earlier Guava case study](docs/case-studies/guava-m10-stale-gating.md)
 - [Architecture](DESIGN.md) · [Change log](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
-- [Java validation history](docs/validation/2026-09-06-test-snapshots.md) · [Python rc17 release notes](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc17/docs/releases/0.1.0rc17.md). The historical unreleased baseline recorded 46/46 qualifiers, 731/731 checks and 478/478 tests. Those counts describe an older test suite.
+- [Java validation history](docs/validation/2026-09-06-test-snapshots.md) · [Python rc18 release notes](https://github.com/kyle641320/true-memory-fragments/blob/v0.1.0rc18/docs/releases/0.1.0rc18.md). The historical unreleased baseline recorded 46/46 qualifiers, 731/731 checks and 478/478 tests. Those counts describe an older test suite.
